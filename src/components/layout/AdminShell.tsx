@@ -26,6 +26,7 @@ import {
 import { useAuth } from '../../app/auth-context';
 import { ThemeToggleButton } from '../../app/theme-context';
 import { TopFetchProgressBar } from '../ui/loading';
+import { NotificationHeaderControls } from '../ui/LiveNotifications';
 import { Button } from '../ui/primitives';
 
 interface NavItem {
@@ -222,7 +223,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <NotificationHeaderControls />
             <ThemeToggleButton compact />
             <a
               href="/api/docs"

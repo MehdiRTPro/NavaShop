@@ -8,8 +8,14 @@ import {
   appendJalaliRangeQuery,
   type JalaliRangeValue,
 } from '../../components/charts/JalaliRangeFilter';
-import { ConversionFunnelChart, type ConversionFunnelData } from '../../components/charts/ConversionFunnelChart';
+import {
+  ConversionFunnelChart,
+  type ConversionFunnelData,
+  type FunnelRangeOption,
+  type FunnelRangeResponse,
+} from '../../components/charts/ConversionFunnelChart';
 import { MonthlySalesChart, type SalesSeriesPoint } from '../../components/charts/MonthlySalesChart';
+import { RevenueAnalysisPanel, type RevenueAnalysisData } from '../../components/charts/RevenueAnalysisPanel';
 import { ReportsKpiStrip, type SalesReportSummary } from '../../components/charts/ReportsKpiStrip';
 import { TopProductsAnalysis, type TopProductItem } from '../../components/charts/TopProductsAnalysis';
 import { apiDownloadBlob, apiFetch } from '../../lib/api';
@@ -19,7 +25,7 @@ import { Button, ErrorBanner, Select, Surface } from '../../components/ui/primit
 import { useToast } from '../../components/ui/toast';
 import { ORDER_STATUS_META, type OrderStatus } from '../orders/OrdersPage';
 
-type GroupByOption = 'hour' | 'day' | 'week' | 'month';
+type GroupByOption = 'hour' | 'day' | 'week' | 'month' | 'quarter';
 
 interface SalesReportResponse {
   period?: {
@@ -31,6 +37,7 @@ interface SalesReportResponse {
   };
   summary?: SalesReportSummary;
   timeseries: SalesSeriesPoint[];
+  revenue_analysis?: RevenueAnalysisData;
   conversion_funnel?: ConversionFunnelData;
   status_counts: { status: OrderStatus; count: number }[];
   top_products: TopProductItem[];
@@ -39,6 +46,10 @@ interface SalesReportResponse {
 }
 
 const GRANULARITY_TITLES: Record<GroupByOption, { title: string; subtitle: string }> = {
+  quarter: {
+    title: 'تحلیل فروش فصلی (تقویم جلالی)',
+    subtitle: 'روند درآمد خالص و تعداد سفارش‌ها به تفکیک فصول سال شمسی',
+  },
   month: {
     title: 'تحلیل فروش ماهانه (تقویم جلالی)',
     subtitle: 'روند درآمد خالص و تعداد سفارش‌ها به تفکیک ماه‌های شمسی',
@@ -77,6 +88,7 @@ export function ReportsPage() {
   const { notify } = useToast();
   const [range, setRange] = useState<JalaliRangeValue>({ preset: 'this_year', fromIso: null, toIso: null });
   const [groupBy, setGroupBy] = useState<GroupByOption>('month');
+  const [funnelRange, setFunnelRange] = useState<FunnelRangeOption | null>(null);
   const [csvExporting, setCsvExporting] = useState(false);
 
   const handleRangeChange = (next: JalaliRangeValue) => {
@@ -91,6 +103,15 @@ export function ReportsPage() {
   const query = useQuery({
     queryKey: ['admin-reports-sales', groupBy, range.preset, range.fromIso, range.toIso],
     queryFn: () => apiFetch<{ data: SalesReportResponse }>(`/api/v1/admin/reports/sales?${queryString}`),
+  });
+
+  const funnelQuery = useQuery({
+    queryKey: ['admin-reports-sales-funnel', funnelRange],
+    enabled: Boolean(funnelRange),
+    queryFn: () =>
+      apiFetch<{ data: FunnelRangeResponse }>(`/api/v1/admin/reports/sales/funnel?range=${funnelRange}`).then(
+        (r) => r.data,
+      ),
   });
 
   const handleExportCsv = async () => {
@@ -161,6 +182,7 @@ export function ReportsPage() {
               <option value="day">تفکیک روزانه</option>
               <option value="week">تفکیک هفتگی</option>
               <option value="month">تفکیک ماهانه (شمسی)</option>
+              <option value="quarter">تفکیک فصلی (شمسی)</option>
             </Select>
           </div>
         </div>
@@ -194,11 +216,23 @@ export function ReportsPage() {
             height={320}
           />
 
+          {/* Monthly & Quarterly Revenue Analysis Chart & Table */}
+          <RevenueAnalysisPanel
+            data={reportData?.revenue_analysis}
+            currencyDisplay={settings.currency_display}
+            persianDigits={settings.persian_digits}
+            defaultPeriod="quarterly"
+            height={290}
+          />
+
           {/* Shopping Cart Conversion Funnel Chart */}
           <ConversionFunnelChart
-            data={reportData?.conversion_funnel}
+            data={funnelRange ? (funnelQuery.data?.funnel ?? reportData?.conversion_funnel) : reportData?.conversion_funnel}
             persianDigits={settings.persian_digits}
-            timeframeLabel={timeframeLabel}
+            timeframeLabel={funnelRange ? funnelQuery.data?.label : timeframeLabel}
+            selectedRange={funnelRange}
+            onRangeChange={setFunnelRange}
+            loading={Boolean(funnelRange) && funnelQuery.isFetching}
           />
 
           {/* Recharts Top Products & Customer Favorites Analysis */}

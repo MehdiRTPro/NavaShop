@@ -3,6 +3,7 @@ import { Errors } from '../../platform/errors.ts';
 import { newId } from '../../platform/idgen.ts';
 import { MemoryRateLimiter } from '../../platform/middleware.ts';
 import type { PaginationParams } from '../../platform/pagination.ts';
+import type { NotificationHub } from '../../platform/notifications.ts';
 import { normalizePersianText, slugifyPersian } from '../../platform/persian.ts';
 import type { AuditRecorder } from '../audit/service.ts';
 import type { SettingsService } from '../settings/service.ts';
@@ -15,13 +16,21 @@ export class BlogService {
   private readonly settings: SettingsService;
   private readonly clock: Clock;
   private readonly audit: AuditRecorder;
+  private readonly notifications?: NotificationHub;
   public readonly commentLimiter = new MemoryRateLimiter(10, 10 * 60 * 1000);
 
-  constructor(repo: BlogRepository, settings: SettingsService, clock: Clock, audit: AuditRecorder) {
+  constructor(
+    repo: BlogRepository,
+    settings: SettingsService,
+    clock: Clock,
+    audit: AuditRecorder,
+    notifications?: NotificationHub,
+  ) {
     this.repo = repo;
     this.settings = settings;
     this.clock = clock;
     this.audit = audit;
+    this.notifications = notifications;
   }
 
   private ensureUniqueSlug(rawTitleOrSlug: string, excludeId?: string): string {
@@ -395,6 +404,16 @@ export class BlogService {
       updated_at: nowIso,
     };
     this.repo.createComment(row);
+    if (!isHoneypotSpam) {
+      this.notifications?.publishCommentCreated({
+        comment_id: row.id,
+        post_id: post.id,
+        post_title: post.title,
+        author_name: authorName,
+        body_preview: body,
+        created_at: nowIso,
+      });
+    }
     return { id: row.id, status: isHoneypotSpam ? 'pending' : row.status };
   }
 

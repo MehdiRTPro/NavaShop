@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
@@ -11,6 +12,20 @@ import * as authContext from '../app/auth-context';
 import * as apiModule from '../lib/api';
 import { ToastProvider } from '../components/ui/toast';
 import { FullScreenLoader, PageLoadingState, TopFetchProgressBar } from '../components/ui/loading';
+import { Textarea } from '../components/ui/primitives';
+import { AudioWaveformCanvas } from '../components/voice/AudioWaveformCanvas';
+import * as tinyAsrEngineModule from '../lib/tinyasr/engine';
+import * as tinyAsrAudioModule from '../lib/tinyasr/audio-capture';
+import { isGzipBuffer } from '../lib/tinyasr/cache';
+import {
+  applyTinyAsrEvents,
+  buildTranscriptSnapshot,
+  computeWaveformBars,
+  createEmptyTranscriptState,
+  formatRecordingDuration,
+  insertTranscriptText,
+} from '../lib/tinyasr/transcript';
+import type { TinyAsrEngineSnapshot } from '../lib/tinyasr/types';
 import { ProductsPage } from '../features/products/ProductsPage';
 import { CouponsPage } from '../features/coupons/CouponsPage';
 import { SetupPage } from '../features/setup/SetupPage';
@@ -22,6 +37,13 @@ import { ReportsPage } from '../features/reports/ReportsPage';
 import { OrdersPage } from '../features/orders/OrdersPage';
 import { ArticlePreviewModal } from '../features/blog/ArticlePreviewModal';
 import { AuditPage } from '../features/audit/AuditPage';
+import { LiveNotificationsProvider, NotificationHeaderControls } from '../components/ui/LiveNotifications';
+import {
+  isSoundAlertsEnabled,
+  playNotificationChime,
+  resetNotificationAudioForTests,
+  setSoundAlertsEnabled,
+} from '../lib/notification-sound';
 import type { OrderDetail } from '../features/orders/types';
 
 afterEach(() => {
@@ -2086,7 +2108,849 @@ describe('ConversionFunnelChart on DashboardPage & ReportsPage', () => {
     expect(screen.getByText('پرداخت نهایی موفق')).toBeTruthy();
     expect(screen.getAllByText('۱۲.۵٪').length).toBeGreaterThanOrEqual(2);
   });
+
+  it('filters conversion funnel independently by today, this_month, and last_3_months on DashboardPage and ReportsPage', async () => {
+    mockAnalyticsAuth();
+    const requestedUrls: string[] = [];
+    const todayFunnel = {
+      ...sampleFunnel,
+      overall_conversion_percent: 22.5,
+      cart_abandonment_percent: 50,
+    };
+
+    vi.spyOn(apiModule, 'apiFetch').mockImplementation(async (url) => {
+      requestedUrls.push(url);
+      if (url.startsWith('/api/v1/admin/reports/dashboard/funnel')) {
+        return {
+          data: {
+            range: 'today',
+            label: 'امروز (۸ دی ۱۴۰۵)',
+            from_iso: '2026-12-28T20:30:00.000Z',
+            to_iso: '2026-12-29T20:29:59.999Z',
+            funnel: todayFunnel,
+          },
+        } as never;
+      }
+      if (url.startsWith('/api/v1/admin/reports/dashboard')) {
+        return {
+          data: {
+            kpis: {
+              today_revenue_rial: 10_000_000,
+              week_revenue_rial: 50_000_000,
+              month_revenue_rial: 120_000_000,
+              awaiting_processing_count: 2,
+              low_stock_count: 1,
+              new_customers_30d: 5,
+            },
+            monthly_sales: [],
+            conversion_funnel: sampleFunnel,
+            recent_orders: [],
+            pending_comments: [],
+          },
+        } as never;
+      }
+      if (url.startsWith('/api/v1/admin/reports/sales/funnel')) {
+        return {
+          data: {
+            range: 'last_3_months',
+            label: '۳ ماه اخیر (آبان تا دی ۱۴۰۵)',
+            from_iso: '2026-10-23T20:30:00.000Z',
+            to_iso: '2026-12-29T20:29:59.999Z',
+            funnel: todayFunnel,
+          },
+        } as never;
+      }
+      if (url.startsWith('/api/v1/admin/reports/sales')) {
+        return {
+          data: {
+            timeseries: [],
+            conversion_funnel: sampleFunnel,
+            status_counts: [{ status: 'completed', count: 25 }],
+            top_products: [],
+            top_customers: [],
+            coupon_usage: [],
+          },
+        } as never;
+      }
+      throw new Error(`Unexpected apiFetch: ${url}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <MemoryRouter>
+            <DashboardPage />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('قیف تبدیل سبد خرید و پرداخت')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'فیلتر قیف: امروز' }));
+    await waitFor(() => {
+      expect(requestedUrls).toContain('/api/v1/admin/reports/dashboard/funnel?range=today');
+    });
+    expect(await screen.findByText(/امروز \(۸ دی ۱۴۰۵\)/)).toBeTruthy();
+    expect(screen.getByText('۲۲.۵٪')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'فیلتر قیف: این ماه' }));
+    await waitFor(() => {
+      expect(requestedUrls).toContain('/api/v1/admin/reports/dashboard/funnel?range=this_month');
+    });
+
+    unmount();
+
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc2}>
+        <ThemeProvider>
+          <ToastProvider>
+            <MemoryRouter>
+              <ReportsPage />
+            </MemoryRouter>
+          </ToastProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('قیف تبدیل سبد خرید و پرداخت')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'فیلتر قیف: ۳ ماه اخیر' }));
+    await waitFor(() => {
+      expect(requestedUrls).toContain('/api/v1/admin/reports/sales/funnel?range=last_3_months');
+    });
+    expect(await screen.findByText(/۳ ماه اخیر \(آبان تا دی ۱۴۰۵\)/)).toBeTruthy();
+    expect(screen.getByText('۲۲.۵٪')).toBeTruthy();
+  });
 });
+
+describe('Offline Persian TinyASR Voice Input & Waveform Canvas', () => {
+  function createMockEngine() {
+    const listeners = new Set<(snap: TinyAsrEngineSnapshot) => void>();
+    let snap: TinyAsrEngineSnapshot = {
+      status: 'ready',
+      progress: null,
+      transcript: { committedText: '', openText: '', tailText: '', fullText: '' },
+      error: null,
+      modelCached: true,
+      ready: true,
+      relaxedSimd: true,
+    };
+
+    const emit = (patch: Partial<TinyAsrEngineSnapshot>) => {
+      snap = { ...snap, ...patch };
+      listeners.forEach((fn) => fn(snap));
+    };
+
+    const engine = {
+      getSnapshot: () => snap,
+      subscribe: (fn: (s: TinyAsrEngineSnapshot) => void) => {
+        listeners.add(fn);
+        fn(snap);
+        return () => listeners.delete(fn);
+      },
+      ensureReady: vi.fn(async () => undefined),
+      startSession: vi.fn(async () => {
+        emit({
+          status: 'recording',
+          transcript: {
+            committedText: 'سلام',
+            openText: 'این یک متن',
+            tailText: 'آزمایشی است',
+            fullText: 'سلام این یک متن آزمایشی است',
+          },
+        });
+      }),
+      pushAudioChunk: vi.fn(),
+      stopSession: vi.fn(async () => {
+        emit({ status: 'ready' });
+        return 'سلام این یک متن آزمایشی است';
+      }),
+      cancelSession: vi.fn(() => {
+        emit({
+          status: 'ready',
+          transcript: { committedText: '', openText: '', tailText: '', fullText: '' },
+        });
+      }),
+      resetTranscript: vi.fn(() => {
+        emit({ transcript: { committedText: '', openText: '', tailText: '', fullText: '' } });
+      }),
+      dispose: vi.fn(),
+      __emit: emit,
+    };
+
+    return engine;
+  }
+
+  function mockCanvasContext() {
+    const drawCalls: string[] = [];
+    const fakeCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      beginPath: vi.fn(),
+      roundRect: vi.fn(() => {
+        drawCalls.push('roundRect');
+      }),
+      rect: vi.fn(() => {
+        drawCalls.push('rect');
+      }),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      fillRect: vi.fn(),
+      createLinearGradient: vi.fn(() => ({
+        addColorStop: vi.fn(),
+      })),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D;
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(fakeCtx);
+    return { fakeCtx, drawCalls };
+  }
+
+  it('applies commit, replace, partial, join, and reset events accurately for Persian transcript state', () => {
+    let state = createEmptyTranscriptState();
+    state = applyTinyAsrEvents(state, [
+      {
+        type: 'commit',
+        words: [{ text: 'سلام' }, { text: '،', join: true }, { text: 'سفارش' }],
+      },
+      {
+        type: 'partial',
+        open: [{ text: 'شما' }],
+        tail: [{ text: 'ثبت' }, { text: 'شد' }],
+      },
+    ]);
+
+    expect(buildTranscriptSnapshot(state)).toEqual({
+      committedText: 'سلام، سفارش',
+      openText: 'شما',
+      tailText: 'ثبت شد',
+      fullText: 'سلام، سفارش شما ثبت شد',
+    });
+
+    state = applyTinyAsrEvents(state, [
+      {
+        type: 'replace',
+        words: [{ text: 'سفارش' }, { text: 'نهایی' }, { text: 'شد' }],
+      },
+    ]);
+    expect(buildTranscriptSnapshot(state).fullText).toBe('سفارش نهایی شد');
+
+    state = applyTinyAsrEvents(state, [], true);
+    expect(buildTranscriptSnapshot(state).fullText).toBe('');
+  });
+
+  it('merges recognized text with append/replace modes and formats durations and gzip detection', () => {
+    expect(insertTranscriptText('یادداشت قبلی', 'متن جدید', 'append')).toBe('یادداشت قبلی متن جدید');
+    expect(insertTranscriptText('خط اول\nخط دوم', 'خط سوم', 'append')).toBe('خط اول\nخط دوم\nخط سوم');
+    expect(insertTranscriptText('متن قبلی', 'متن جایگزین', 'replace')).toBe('متن جایگزین');
+    expect(insertTranscriptText('متن قبلی', '   ', 'replace')).toBe('متن قبلی');
+
+    expect(formatRecordingDuration(0, true)).toBe('۰۰:۰۰');
+    expect(formatRecordingDuration(75, true)).toBe('۰۱:۱۵');
+    expect(formatRecordingDuration(75, false)).toBe('01:15');
+
+    const gzipBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00]).buffer;
+    const rawBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d]).buffer;
+    expect(isGzipBuffer(gzipBytes)).toBe(true);
+    expect(isGzipBuffer(rawBytes)).toBe(false);
+  });
+
+  it('computes waveform bars with higher energy for loud signals than silence', () => {
+    const silence = new Uint8Array(256).fill(128);
+    const loud = new Uint8Array(256);
+    for (let i = 0; i < loud.length; i += 1) {
+      loud[i] = i % 2 === 0 ? 248 : 8;
+    }
+
+    const silentBars = computeWaveformBars(silence, 16);
+    const loudBars = computeWaveformBars(loud, 16);
+    expect(silentBars.length).toBe(16);
+    expect(loudBars.length).toBe(16);
+    const avgSilent = silentBars.reduce((a, b) => a + b, 0) / silentBars.length;
+    const avgLoud = loudBars.reduce((a, b) => a + b, 0) / loudBars.length;
+    expect(avgLoud).toBeGreaterThan(avgSilent * 5);
+  });
+
+  it('renders AudioWaveformCanvas cleanly in light and dark modes with an AnalyserNode', () => {
+    const { drawCalls } = mockCanvasContext();
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    let rafCalls = 0;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCalls += 1;
+      if (rafCalls === 1) {
+        cb(120);
+      }
+      return rafCalls;
+    }) as unknown as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = vi.fn();
+
+    const analyser = {
+      frequencyBinCount: 64,
+      getByteTimeDomainData: (arr: Uint8Array) => {
+        arr.fill(200);
+      },
+    } as unknown as AnalyserNode;
+
+    try {
+      const { rerender } = render(
+        <ThemeProvider>
+          <AudioWaveformCanvas analyser={analyser} active={true} mode="recording" barCount={20} />
+        </ThemeProvider>,
+      );
+
+      expect(screen.getByRole('img', { name: 'نمودار زنده موج صوتی در حال ضبط' })).toBeTruthy();
+      expect(drawCalls.length).toBeGreaterThan(0);
+
+      document.documentElement.classList.add('dark');
+      rerender(
+        <ThemeProvider>
+          <AudioWaveformCanvas analyser={null} active={false} mode="processing" barCount={20} />
+        </ThemeProvider>,
+      );
+      expect(screen.getByRole('img', { name: 'در حال نهایی‌سازی پردازش صوت' })).toBeTruthy();
+    } finally {
+      document.documentElement.classList.remove('dark');
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('opens VoiceInputModal from controlled Textarea, allows editing preview, and inserts text in append/replace modes', async () => {
+    mockCanvasContext();
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = vi.fn(() => 1) as unknown as typeof window.requestAnimationFrame;
+    const mockEngine = createMockEngine();
+    vi.spyOn(tinyAsrEngineModule, 'getTinyAsrEngine').mockReturnValue(mockEngine as never);
+
+    const stopCapture = vi.fn(async () => undefined);
+    vi.spyOn(tinyAsrAudioModule, 'startMicrophoneCapture').mockResolvedValue({
+      analyser: {
+        frequencyBinCount: 64,
+        getByteTimeDomainData: (arr: Uint8Array) => arr.fill(180),
+      } as unknown as AnalyserNode,
+      sampleRate: 16000,
+      stop: stopCapture,
+    });
+
+    function ControlledWrapper() {
+      const [val, setVal] = useState('متن اولیه');
+      return (
+        <Textarea
+          aria-label="یادداشت سفارش"
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+        />
+      );
+    }
+
+    try {
+      const { rerender } = render(
+        <ThemeProvider>
+          <ControlledWrapper />
+        </ThemeProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'تایپ صوتی فارسی (آفلاین)' }));
+
+      expect(await screen.findByText('تبدیل گفتار به متن (فارسی)')).toBeTruthy();
+      expect(await screen.findByRole('img', { name: 'نمودار زنده موج صوتی در حال ضبط' })).toBeTruthy();
+      expect(await screen.findByText('سلام')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'پایان ضبط و پیش‌نمایش' }));
+
+      const editor = (await screen.findByLabelText('پیش‌نمایش نهایی (قابل ویرایش پیش از درج)')) as HTMLTextAreaElement;
+      expect(editor.value).toBe('سلام این یک متن آزمایشی است');
+      fireEvent.change(editor, { target: { value: 'متن ویرایش‌شده صوتی' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'تایید و درج در فیلد' }));
+
+      const target = screen.getByLabelText('یادداشت سفارش') as HTMLTextAreaElement;
+      await waitFor(() => {
+        expect(target.value).toBe('متن اولیه متن ویرایش‌شده صوتی');
+      });
+      expect(stopCapture).toHaveBeenCalledTimes(1);
+
+      // Re-open and choose replace mode
+      fireEvent.click(screen.getByRole('button', { name: 'تایپ صوتی فارسی (آفلاین)' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'پایان ضبط و پیش‌نمایش' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'جایگزینی کل متن' }));
+      fireEvent.click(screen.getByRole('button', { name: 'تایید و درج در فیلد' }));
+
+      await waitFor(() => {
+        expect(target.value).toBe('سلام این یک متن آزمایشی است');
+      });
+
+      // Disabled / readOnly / enableVoice={false} hide voice button
+      rerender(
+        <ThemeProvider>
+          <div>
+            <Textarea aria-label="غیرفعال" disabled />
+            <Textarea aria-label="فقط خواندنی" readOnly />
+            <Textarea aria-label="بدون صدا" enableVoice={false} />
+          </div>
+        </ThemeProvider>,
+      );
+      expect(screen.queryByRole('button', { name: 'تایپ صوتی فارسی (آفلاین)' })).toBeNull();
+    } finally {
+      window.requestAnimationFrame = origRaf;
+    }
+  });
+});
+
+describe('Monthly & Quarterly Revenue Analysis Table & Chart', () => {
+  const sampleRevenueAnalysis = {
+    monthly: [
+      {
+        key: '1405-08',
+        label: 'آبان ۱۴۰۵',
+        short_label: 'آبان',
+        orders_count: 8,
+        paid_orders_count: 7,
+        gross_revenue_rial: 80_000_000,
+        refunded_rial: 5_000_000,
+        revenue_rial: 75_000_000,
+        avg_order_value_rial: 10_714_286,
+        share_percent: 37.5,
+        growth_percent: null,
+      },
+      {
+        key: '1405-09',
+        label: 'آذر ۱۴۰۵',
+        short_label: 'آذر',
+        orders_count: 14,
+        paid_orders_count: 12,
+        gross_revenue_rial: 125_000_000,
+        refunded_rial: 0,
+        revenue_rial: 125_000_000,
+        avg_order_value_rial: 10_416_667,
+        share_percent: 62.5,
+        growth_percent: 66.7,
+      },
+    ],
+    quarterly: [
+      {
+        key: '1405-Q2',
+        label: 'تابستان ۱۴۰۵ (فصل ۲)',
+        short_label: 'تابستان ۱۴۰۵',
+        period_months_label: 'تیر تا شهریور',
+        orders_count: 18,
+        paid_orders_count: 16,
+        gross_revenue_rial: 160_000_000,
+        refunded_rial: 10_000_000,
+        revenue_rial: 150_000_000,
+        avg_order_value_rial: 9_375_000,
+        share_percent: 40,
+        growth_percent: null,
+      },
+      {
+        key: '1405-Q3',
+        label: 'پاییز ۱۴۰۵ (فصل ۳)',
+        short_label: 'پاییز ۱۴۰۵',
+        period_months_label: 'مهر تا آذر',
+        orders_count: 25,
+        paid_orders_count: 22,
+        gross_revenue_rial: 230_000_000,
+        refunded_rial: 5_000_000,
+        revenue_rial: 225_000_000,
+        avg_order_value_rial: 10_227_273,
+        share_percent: 60,
+        growth_percent: 50,
+      },
+    ],
+  };
+
+  function mockRevAuth() {
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      loading: false,
+      installed: true,
+      user: {
+        id: 'usr_1',
+        full_name: 'مدیر فروشگاه',
+        email: 'admin@novashop.ir',
+        roles: ['owner'],
+        permissions: ['dashboard.view', 'reports.view', 'orders.view'],
+      },
+      settings: {
+        store_name: 'فروشگاه نواشاپ',
+        currency_display: 'toman',
+        persian_digits: true,
+        timezone: 'Asia/Tehran',
+        allow_guest_comments: true,
+        prices_include_tax: true,
+        seo_title: 'فروشگاه نواشاپ',
+        seo_description: '',
+      },
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+      refreshSession: async () => undefined,
+      setSessionFromLogin: () => undefined,
+      logout: async () => undefined,
+    });
+  }
+
+  it('renders quarterly/monthly chart and sortable table on DashboardPage and ReportsPage with quarter selector', async () => {
+    mockRevAuth();
+    const fetchedUrls: string[] = [];
+
+    vi.spyOn(apiModule, 'apiFetch').mockImplementation(async (url) => {
+      fetchedUrls.push(url);
+      if (url.startsWith('/api/v1/admin/reports/dashboard')) {
+        return {
+          data: {
+            kpis: {
+              today_revenue_rial: 10_000_000,
+              week_revenue_rial: 50_000_000,
+              month_revenue_rial: 125_000_000,
+              awaiting_processing_count: 2,
+              low_stock_count: 1,
+              new_customers_30d: 5,
+            },
+            monthly_sales: [],
+            revenue_analysis: sampleRevenueAnalysis,
+            recent_orders: [],
+            pending_comments: [],
+          },
+        } as never;
+      }
+      if (url.startsWith('/api/v1/admin/reports/sales')) {
+        return {
+          data: {
+            timeseries: [],
+            revenue_analysis: sampleRevenueAnalysis,
+            status_counts: [{ status: 'completed', count: 22 }],
+            top_products: [],
+            top_customers: [],
+            coupon_usage: [],
+          },
+        } as never;
+      }
+      throw new Error(`Unexpected apiFetch: ${url}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <MemoryRouter>
+            <DashboardPage />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('تحلیل درآمد ماهانه و فصلی')).toBeTruthy();
+    expect(screen.getByText('تابستان ۱۴۰۵ (فصل ۲)')).toBeTruthy();
+    expect(screen.getByText('پاییز ۱۴۰۵ (فصل ۳)')).toBeTruthy();
+    expect(screen.getByText('جمع کل / میانگین')).toBeTruthy();
+    expect(screen.getByText('+۵۰٪')).toBeTruthy();
+
+    // Switch to monthly view and verify monthly rows
+    fireEvent.click(screen.getByRole('button', { name: 'ماهانه' }));
+    expect(screen.getByText('آبان ۱۴۰۵')).toBeTruthy();
+    expect(screen.getByText('آذر ۱۴۰۵')).toBeTruthy();
+    expect(screen.getByText('+۶۶.۷٪')).toBeTruthy();
+
+    // Switch chart styles
+    fireEvent.click(screen.getByRole('button', { name: 'مساحتی' }));
+    expect(screen.getByRole('button', { name: 'مساحتی' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Sort table by net revenue descending
+    fireEvent.click(screen.getByRole('button', { name: 'درآمد خالص' }));
+    const tbodyRows = screen.getByRole('table', { name: 'جدول تحلیل درآمد ماهانه' }).querySelectorAll('tbody tr');
+    expect(tbodyRows[0].textContent).toContain('آذر ۱۴۰۵');
+
+    unmount();
+
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc2}>
+        <ThemeProvider>
+          <ToastProvider>
+            <MemoryRouter>
+              <ReportsPage />
+            </MemoryRouter>
+          </ToastProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('تحلیل درآمد ماهانه و فصلی')).toBeTruthy();
+    expect(screen.getByRole('table', { name: 'جدول تحلیل درآمد فصلی' })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('بازه تفکیک نمودار'), { target: { value: 'quarter' } });
+    await waitFor(() => {
+      expect(fetchedUrls).toContain('/api/v1/admin/reports/sales?group_by=quarter&calendar=jalali&preset=this_year');
+    });
+    expect(await screen.findByText('تحلیل فروش فصلی (تقویم جلالی)')).toBeTruthy();
+  });
+});
+
+describe('Real-time Audio & Visual Corner Notifications', () => {
+  class NotificationMockEventSource {
+    static instances: NotificationMockEventSource[] = [];
+    url: string;
+    onopen: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    private listeners = new Map<string, Array<(e: MessageEvent) => void>>();
+    closed = false;
+
+    constructor(url: string) {
+      this.url = url;
+      NotificationMockEventSource.instances.push(this);
+    }
+
+    addEventListener(name: string, fn: (e: MessageEvent) => void) {
+      const list = this.listeners.get(name) ?? [];
+      list.push(fn);
+      this.listeners.set(name, list);
+    }
+
+    removeEventListener(name: string, fn: (e: MessageEvent) => void) {
+      const list = this.listeners.get(name) ?? [];
+      this.listeners.set(
+        name,
+        list.filter((item) => item !== fn),
+      );
+    }
+
+    emit(name: string, data: unknown) {
+      const ev = { data: JSON.stringify(data) } as MessageEvent;
+      for (const fn of this.listeners.get(name) ?? []) {
+        fn(ev);
+      }
+    }
+
+    close() {
+      this.closed = true;
+    }
+  }
+
+  function installMockAudioContext() {
+    const oscillators: Array<{ freq: number; type: string }> = [];
+    class FakeAudioContext {
+      state: AudioContextState = 'running';
+      currentTime = 0;
+      destination = {};
+      resume = vi.fn(async () => undefined);
+      createOscillator() {
+        const osc = {
+          type: 'sine',
+          frequency: {
+            setValueAtTime: vi.fn((freq: number) => {
+              oscillators.push({ freq, type: osc.type });
+            }),
+          },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+        return osc;
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+        };
+      }
+    }
+    const orig = (window as unknown as { AudioContext?: unknown }).AudioContext;
+    (window as unknown as { AudioContext: unknown }).AudioContext = FakeAudioContext;
+    resetNotificationAudioForTests();
+    return {
+      oscillators,
+      restore: () => {
+        (window as unknown as { AudioContext?: unknown }).AudioContext = orig;
+        resetNotificationAudioForTests();
+      },
+    };
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    NotificationMockEventSource.instances = [];
+  });
+
+  it('persists sound alert preference and synthesizes distinct Web Audio chimes for orders and comments', () => {
+    const audio = installMockAudioContext();
+    try {
+      expect(isSoundAlertsEnabled()).toBe(true);
+      expect(playNotificationChime('order_created')).toBe(true);
+      expect(audio.oscillators.length).toBe(3);
+
+      expect(playNotificationChime('comment_created')).toBe(true);
+      expect(audio.oscillators.length).toBe(5);
+
+      setSoundAlertsEnabled(false);
+      expect(isSoundAlertsEnabled()).toBe(false);
+      expect(playNotificationChime('order_created')).toBe(false);
+      expect(audio.oscillators.length).toBe(5);
+
+      // Force option plays preview even when muted
+      expect(playNotificationChime('order_created', { force: true })).toBe(true);
+      expect(audio.oscillators.length).toBe(8);
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it('silently seeds init notifications, alerts on live order & comment events, deduplicates IDs, supports mute & dismiss', async () => {
+    const audio = installMockAudioContext();
+    const origEventSource = globalThis.EventSource;
+    globalThis.EventSource = NotificationMockEventSource as unknown as typeof EventSource;
+
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      loading: false,
+      installed: true,
+      user: {
+        id: 'usr_1',
+        full_name: 'مدیر فروشگاه',
+        email: 'admin@novashop.ir',
+        roles: ['owner'],
+        permissions: ['dashboard.view', 'orders.view', 'blog.comments_moderate'],
+      },
+      settings: {
+        store_name: 'فروشگاه نواشاپ',
+        currency_display: 'toman',
+        persian_digits: true,
+        timezone: 'Asia/Tehran',
+        allow_guest_comments: true,
+        prices_include_tax: true,
+        seo_title: 'فروشگاه نواشاپ',
+        seo_description: '',
+      },
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+      refreshSession: async () => undefined,
+      setSessionFromLogin: () => undefined,
+      logout: async () => undefined,
+    });
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <LiveNotificationsProvider>
+              <header>
+                <NotificationHeaderControls />
+              </header>
+            </LiveNotificationsProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      expect(NotificationMockEventSource.instances.length).toBe(1);
+      const es = NotificationMockEventSource.instances[0];
+      expect(es.url).toBe('/api/v1/admin/notifications/stream');
+
+      // 1) Init event seeds history silently (no corner alert popup, no chime, no unread badge)
+      es.emit('init', {
+        notifications: [
+          {
+            id: 'ntf_init_1',
+            type: 'order_created',
+            title: 'سفارش قدیمی ORD-001',
+            message: 'سفارش قبلی',
+            href: '/orders/ord_old',
+            created_at: '2026-12-28T10:00:00.000Z',
+            order_id: 'ord_old',
+            order_number: 'ORD-001',
+            customer_name: 'کاربر قدیم',
+            total_rial: 5_000_000,
+            item_count: 1,
+          },
+        ],
+      });
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(audio.oscillators.length).toBe(0);
+
+      // 2) Live order_created triggers corner popup + sound chime + unread badge
+      es.emit('notification', {
+        id: 'ntf_order_1',
+        type: 'order_created',
+        title: 'سفارش جدید ORD-105',
+        message: 'مریم رضایی یک سفارش جدید ثبت کرد.',
+        href: '/orders/ord_105',
+        created_at: '2026-12-29T10:00:00.000Z',
+        order_id: 'ord_105',
+        order_number: 'ORD-105',
+        customer_name: 'مریم رضایی',
+        total_rial: 12_000_000,
+        item_count: 2,
+      });
+
+      expect(await screen.findByText('سفارش جدید ORD-105')).toBeTruthy();
+      expect(screen.getByText('مشاهده سفارش')).toBeTruthy();
+      expect(audio.oscillators.length).toBe(3);
+      expect(screen.getByLabelText('۱ اعلان خوانده‌نشده')).toBeTruthy();
+
+      // 3) Duplicate ID is ignored (idempotent)
+      es.emit('notification', {
+        id: 'ntf_order_1',
+        type: 'order_created',
+        title: 'سفارش جدید ORD-105',
+        message: 'مریم رضایی یک سفارش جدید ثبت کرد.',
+        href: '/orders/ord_105',
+        created_at: '2026-12-29T10:00:00.000Z',
+        order_id: 'ord_105',
+        order_number: 'ORD-105',
+        customer_name: 'مریم رضایی',
+        total_rial: 12_000_000,
+        item_count: 2,
+      });
+      expect(audio.oscillators.length).toBe(3);
+      expect(screen.getByLabelText('۱ اعلان خوانده‌نشده')).toBeTruthy();
+
+      // 4) Toggle mute -> persists 'off' and suppresses chime for incoming blog comment
+      fireEvent.click(screen.getByRole('button', { name: 'قطع صدای اعلان‌ها' }));
+      expect(window.localStorage.getItem('novashop_sound_alerts')).toBe('off');
+
+      es.emit('notification', {
+        id: 'ntf_cmt_1',
+        type: 'comment_created',
+        title: 'دیدگاه جدید وبلاگ',
+        message: 'علی محمدی روی «راهنمای خرید» دیدگاه ثبت کرد.',
+        href: '/blog/comments',
+        created_at: '2026-12-29T10:02:00.000Z',
+        comment_id: 'cmt_1',
+        post_id: 'post_1',
+        post_title: 'راهنمای خرید',
+        author_name: 'علی محمدی',
+        body_preview: 'خیلی عالی بود',
+      });
+
+      expect(await screen.findByText('دیدگاه جدید وبلاگ')).toBeTruthy();
+      expect(screen.getByText('مدیریت دیدگاه‌ها')).toBeTruthy();
+      expect(screen.getByLabelText('۲ اعلان خوانده‌نشده')).toBeTruthy();
+      expect(audio.oscillators.length).toBe(3);
+
+      // 5) Dismiss removes corner alert card
+      const dismissButtons = screen.getAllByRole('button', { name: 'بستن اعلان' });
+      fireEvent.click(dismissButtons[0]);
+      expect(screen.queryByText('دیدگاه جدید وبلاگ')).toBeNull();
+
+      // 6) Opening bell menu marks all read and shows seeded + live history
+      fireEvent.click(screen.getByRole('button', { name: 'اعلان‌های زنده' }));
+      expect(screen.queryByLabelText(/اعلان خوانده‌نشده/)).toBeNull();
+      expect(await screen.findByText('سفارش قدیمی ORD-001')).toBeTruthy();
+      expect(screen.getByText('تست صدا')).toBeTruthy();
+    } finally {
+      globalThis.EventSource = origEventSource;
+      audio.restore();
+    }
+  });
+});
+
 
 
 

@@ -6,6 +6,7 @@ import { ThemeProvider } from './app/theme-context';
 import { ToastProvider } from './components/ui/toast';
 import { AdminShell } from './components/layout/AdminShell';
 import { FullScreenLoader } from './components/ui/loading';
+import { LiveNotificationsProvider } from './components/ui/LiveNotifications';
 
 import { SetupPage } from './features/setup/SetupPage';
 import { LoginPage } from './features/auth/LoginPage';
@@ -82,6 +83,7 @@ export default function App() {
         <ToastProvider>
           <AuthProvider>
             <BrowserRouter>
+            <LiveNotificationsProvider>
             <Routes>
               <Route path="/setup" element={<PublicAuthGate mode="setup" />} />
               <Route path="/login" element={<PublicAuthGate mode="login" />} />
@@ -303,6 +305,7 @@ export default function App() {
 
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
+            </LiveNotificationsProvider>
             </BrowserRouter>
           </AuthProvider>
         </ToastProvider>

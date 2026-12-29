@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowDown, BarChart3, Filter } from 'lucide-react';
+import { ArrowDown, BarChart3, Filter, Loader2 } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -36,11 +36,34 @@ export interface ConversionFunnelData {
   cart_abandonment_percent: number;
 }
 
+export type FunnelRangeOption = 'today' | 'this_month' | 'last_3_months';
+
+export interface FunnelRangeResponse {
+  range: FunnelRangeOption;
+  label: string;
+  from_iso: string;
+  to_iso: string;
+  funnel: ConversionFunnelData;
+}
+
+export const FUNNEL_RANGE_OPTIONS: ReadonlyArray<{
+  value: FunnelRangeOption;
+  label: string;
+  ariaLabel: string;
+}> = [
+  { value: 'today', label: 'امروز', ariaLabel: 'فیلتر قیف: امروز' },
+  { value: 'this_month', label: 'این ماه', ariaLabel: 'فیلتر قیف: این ماه' },
+  { value: 'last_3_months', label: '۳ ماه اخیر', ariaLabel: 'فیلتر قیف: ۳ ماه اخیر' },
+];
+
 interface ConversionFunnelChartProps {
   data?: ConversionFunnelData | null;
   persianDigits: boolean;
   timeframeLabel?: string;
   title?: string;
+  selectedRange?: FunnelRangeOption | null;
+  onRangeChange?: (range: FunnelRangeOption | null) => void;
+  loading?: boolean;
 }
 
 function formatPct(value: number, persianDigits: boolean): string {
@@ -94,6 +117,9 @@ export function ConversionFunnelChart({
   persianDigits,
   timeframeLabel,
   title = 'قیف تبدیل سبد خرید و پرداخت',
+  selectedRange = null,
+  onRangeChange,
+  loading = false,
 }: ConversionFunnelChartProps) {
   const [viewMode, setViewMode] = useState<'funnel' | 'bar'>('funnel');
   const resolvedTheme = useResolvedTheme();
@@ -115,47 +141,85 @@ export function ConversionFunnelChart({
 
   return (
     <Surface className="p-5 space-y-5">
-      {/* Header & Mode Switch */}
+      {/* Header & Controls */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
+            {loading && (
+              <Loader2
+                className="w-3.5 h-3.5 animate-spin text-teal-700 dark:text-teal-400"
+                aria-label="در حال به‌روزرسانی قیف تبدیل"
+              />
+            )}
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             تحلیل درصدی مسیر خرید از بازدید محصول تا پرداخت نهایی موفق
             {timeframeLabel ? ` · ${timeframeLabel}` : ''}
           </p>
         </div>
 
-        <div
-          className="inline-flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950/90"
-          role="group"
-          aria-label="حالت نمایش قیف تبدیل"
-        >
-          <button
-            type="button"
-            onClick={() => setViewMode('funnel')}
-            aria-pressed={viewMode === 'funnel'}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 dark:focus-visible:outline-teal-400 ${
-              viewMode === 'funnel'
-                ? 'bg-white dark:bg-teal-700 text-teal-800 dark:text-white border-slate-200 dark:border-teal-500/80 font-semibold shadow-xs'
-                : 'bg-transparent text-slate-600 dark:text-slate-400 border-transparent font-medium hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/60 dark:hover:bg-slate-800/70'
-            }`}
+        <div className="flex flex-wrap items-center gap-2">
+          {onRangeChange && (
+            <div
+              className="inline-flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950/90"
+              role="group"
+              aria-label="بازه زمانی قیف تبدیل"
+            >
+              {FUNNEL_RANGE_OPTIONS.map((opt) => {
+                const active = selectedRange === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-label={opt.ariaLabel}
+                    aria-pressed={active}
+                    onClick={() => onRangeChange(active ? null : opt.value)}
+                    className={`px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 dark:focus-visible:outline-teal-400 ${
+                      active
+                        ? 'bg-white dark:bg-teal-700 text-teal-800 dark:text-white border-slate-200 dark:border-teal-500/80 font-semibold shadow-xs'
+                        : 'bg-transparent text-slate-600 dark:text-slate-400 border-transparent font-medium hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/60 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div
+            className="inline-flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950/90"
+            role="group"
+            aria-label="حالت نمایش قیف تبدیل"
           >
-            <Filter className="w-3.5 h-3.5" aria-hidden="true" />
-            نمای قیفی
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('bar')}
-            aria-pressed={viewMode === 'bar'}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 dark:focus-visible:outline-teal-400 ${
-              viewMode === 'bar'
-                ? 'bg-white dark:bg-teal-700 text-teal-800 dark:text-white border-slate-200 dark:border-teal-500/80 font-semibold shadow-xs'
-                : 'bg-transparent text-slate-600 dark:text-slate-400 border-transparent font-medium hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/60 dark:hover:bg-slate-800/70'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
-            مقایسه ستونی
-          </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('funnel')}
+              aria-pressed={viewMode === 'funnel'}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 dark:focus-visible:outline-teal-400 ${
+                viewMode === 'funnel'
+                  ? 'bg-white dark:bg-teal-700 text-teal-800 dark:text-white border-slate-200 dark:border-teal-500/80 font-semibold shadow-xs'
+                  : 'bg-transparent text-slate-600 dark:text-slate-400 border-transparent font-medium hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/60 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+              نمای قیفی
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('bar')}
+              aria-pressed={viewMode === 'bar'}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 dark:focus-visible:outline-teal-400 ${
+                viewMode === 'bar'
+                  ? 'bg-white dark:bg-teal-700 text-teal-800 dark:text-white border-slate-200 dark:border-teal-500/80 font-semibold shadow-xs'
+                  : 'bg-transparent text-slate-600 dark:text-slate-400 border-transparent font-medium hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/60 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+              مقایسه ستونی
+            </button>
+          </div>
         </div>
       </div>
 
@@ -183,6 +247,7 @@ export function ConversionFunnelChart({
         </div>
       )}
 
+      <div className={loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
       {!stages.length || totalActivity === 0 ? (
         <EmptyState
           title="داده‌ای برای قیف تبدیل ثبت نشده است"
@@ -288,6 +353,7 @@ export function ConversionFunnelChart({
           </ResponsiveContainer>
         </div>
       )}
+      </div>
     </Surface>
   );
 }

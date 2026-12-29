@@ -1988,6 +1988,274 @@ describe('Security, RBAC, Blog, Media, and Store Commerce Integration Tests', ()
       assert.equal(sCheckout.dropoff_percent + sCheckout.conversion_from_prev_percent <= 100.1, true);
     }
   });
+
+  it('18. Returns Jalali monthly and quarterly revenue analysis breakdowns and supports group_by=quarter', async () => {
+    interface RevRow {
+      key: string;
+      label: string;
+      short_label: string;
+      period_months_label?: string;
+      orders_count: number;
+      paid_orders_count: number;
+      gross_revenue_rial: number;
+      refunded_rial: number;
+      revenue_rial: number;
+      avg_order_value_rial: number;
+      share_percent: number;
+      growth_percent: number | null;
+    }
+    interface RevAnalysis {
+      monthly: RevRow[];
+      quarterly: RevRow[];
+    }
+
+    const dashRes = await reqJson<{ data: { revenue_analysis: RevAnalysis } }>(
+      baseUrl,
+      'GET',
+      '/api/v1/admin/reports/dashboard?months=6',
+      { cookies: ownerCookies },
+    );
+    assert.equal(dashRes.status, 200);
+    assert.equal(dashRes.body.data.revenue_analysis.monthly.length, 6);
+    assert.equal(dashRes.body.data.revenue_analysis.quarterly.length, 4);
+
+    const salesQuarterRes = await reqJson<{
+      data: {
+        timeseries: { key: string; label: string; orders_count: number; revenue_rial: number }[];
+        revenue_analysis: RevAnalysis;
+      };
+    }>(baseUrl, 'GET', '/api/v1/admin/reports/sales?group_by=quarter&calendar=jalali&preset=this_year', {
+      cookies: ownerCookies,
+    });
+    assert.equal(salesQuarterRes.status, 200);
+    assert.ok(salesQuarterRes.body.data.timeseries.length >= 1 && salesQuarterRes.body.data.timeseries.length <= 4);
+    assert.match(salesQuarterRes.body.data.timeseries[0].key, /^\d{4}-Q[1-4]$/);
+    assert.equal(salesQuarterRes.body.data.revenue_analysis.monthly.length, 12);
+    assert.equal(salesQuarterRes.body.data.revenue_analysis.quarterly.length, 4);
+
+    for (const qRow of salesQuarterRes.body.data.revenue_analysis.quarterly) {
+      assert.match(qRow.key, /^\d{4}-Q[1-4]$/);
+      assert.ok(qRow.period_months_label && qRow.period_months_label.length > 0);
+      assert.equal(qRow.gross_revenue_rial - qRow.refunded_rial, qRow.revenue_rial);
+    }
+
+    const latestQuarter = salesQuarterRes.body.data.revenue_analysis.quarterly[3];
+    assert.ok(latestQuarter.revenue_rial > 0, 'Active quarter should aggregate revenue from orders');
+    assert.equal(salesQuarterRes.body.data.revenue_analysis.quarterly[0].growth_percent, null);
+    const totalShare = salesQuarterRes.body.data.revenue_analysis.quarterly.reduce((s, r) => s + r.share_percent, 0);
+    assert.ok(totalShare >= 99.5 && totalShare <= 100.5, `Expected quarter shares sum ~100%, got ${totalShare}`);
+  });
+
+  it('19. Filters conversion funnel independently by today, this_month, and last_3_months with RBAC checks', async () => {
+    const authorDashFunnel = await reqJson<{
+      data: { range: string; label: string; funnel: { stages: { key: string; count: number }[] } };
+    }>(baseUrl, 'GET', '/api/v1/admin/reports/dashboard/funnel?range=today', { cookies: authorCookies });
+    assert.equal(authorDashFunnel.status, 200);
+    assert.equal(authorDashFunnel.body.data.range, 'today');
+    assert.equal(authorDashFunnel.body.data.funnel.stages.length, 4);
+
+    const authorSalesFunnel = await reqJson(baseUrl, 'GET', '/api/v1/admin/reports/sales/funnel?range=today', {
+      cookies: authorCookies,
+    });
+    assert.equal(authorSalesFunnel.status, 403);
+
+    for (const r of ['today', 'this_month', 'last_3_months'] as const) {
+      const res = await reqJson<{
+        data: { range: string; label: string; from_iso: string; to_iso: string; funnel: { stages: unknown[] } };
+      }>(baseUrl, 'GET', `/api/v1/admin/reports/sales/funnel?range=${r}`, { cookies: ownerCookies });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.range, r);
+      assert.ok(res.body.data.label.length > 0);
+      assert.ok(new Date(res.body.data.from_iso) < new Date(res.body.data.to_iso));
+      assert.equal(res.body.data.funnel.stages.length, 4);
+    }
+  });
+
+  it('20. Streams real-time SSE notifications for new orders and non-spam blog comments with auth and spam filtering', async () => {
+    // 1) Unauthenticated SSE & recent endpoints must return 401
+    const unauthStream = await fetch(`${baseUrl}/api/v1/admin/notifications/stream`);
+    assert.equal(unauthStream.status, 401);
+    const unauthRecent = await reqJson(baseUrl, 'GET', '/api/v1/admin/notifications/recent');
+    assert.equal(unauthRecent.status, 401);
+
+    // 2) Ensure we have a published blog post to comment on
+    const postRes = await reqJson<{ data: { id: string; slug: string; title: string } }>(
+      baseUrl,
+      'POST',
+      '/api/v1/admin/blog/posts',
+      {
+        cookies: ownerCookies,
+        body: {
+          title: 'مقاله تست اعلان زنده',
+          status: 'published',
+          content_json: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'محتوای آزمایشی برای بررسی اعلان دیدگاه.' }] }],
+          },
+        },
+      },
+    );
+    assert.equal(postRes.status, 201);
+    const postSlug = postRes.body.data.slug;
+
+    // 3) Connect real SSE stream as owner
+    const cookieHeader = Object.entries(ownerCookies)
+      .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+      .join('; ');
+    const abortCtrl = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/v1/admin/notifications/stream`, {
+      headers: { Cookie: cookieHeader },
+      signal: abortCtrl.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    assert.match(sseRes.headers.get('content-type') || '', /^text\/event-stream/i);
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const receivedEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+
+    const readUntil = async (predicate: () => boolean, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate()) {
+        if (Date.now() > deadline) {
+          throw new Error(`Timed out waiting for SSE event. Received: ${JSON.stringify(receivedEvents)}`);
+        }
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('SSE read timeout')), Math.max(100, deadline - Date.now())),
+          ),
+        ]);
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let sepIdx: number;
+        while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          let eventName = 'message';
+          let dataRaw = '';
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataRaw += line.slice(5).trim();
+          }
+          if (dataRaw) {
+            receivedEvents.push({ event: eventName, data: JSON.parse(dataRaw) as Record<string, unknown> });
+          }
+        }
+      }
+    };
+
+    try {
+      await readUntil(() => receivedEvents.some((e) => e.event === 'init'));
+
+      // 4) Trigger real checkout -> expects order_created SSE event
+      const ntfCust = await reqJson<{ data: { access_token: string } }>(
+        baseUrl,
+        'POST',
+        '/api/v1/store/auth/register',
+        { body: { full_name: 'سارا اعلان‌تست', email: 'notif-order@test.ir', password: 'CustomerPassword123' } },
+      );
+      assert.equal(ntfCust.status, 201);
+      const nToken = ntfCust.body.data.access_token;
+
+      const nAddr = await reqJson<{ data: { id: string } }>(baseUrl, 'POST', '/api/v1/store/addresses', {
+        headers: { Authorization: `Bearer ${nToken}` },
+        body: {
+          recipient_name: 'سارا اعلان‌تست',
+          province: 'تهران',
+          city: 'تهران',
+          address_line: 'خیابان ولیعصر پلاک ۱۲',
+          postal_code: '1234567812',
+          phone: '09120000112',
+        },
+      });
+      assert.equal(nAddr.status, 201);
+
+      await reqJson(baseUrl, 'POST', '/api/v1/store/cart/items', {
+        headers: { Authorization: `Bearer ${nToken}` },
+        body: { product_id: prodSimpleId, qty: 1 },
+      });
+
+      const orderRes = await reqJson<{ data: { id: string; order_number: string } }>(
+        baseUrl,
+        'POST',
+        '/api/v1/store/checkout',
+        {
+          headers: { Authorization: `Bearer ${nToken}`, 'Idempotency-Key': 'idem-notif-order-1' },
+          body: { address_id: nAddr.body.data.id, shipping_method_id: shippingMethodId },
+        },
+      );
+      assert.equal(orderRes.status, 201);
+
+      await readUntil(() =>
+        receivedEvents.some(
+          (e) => e.event === 'notification' && e.data.type === 'order_created' && e.data.order_id === orderRes.body.data.id,
+        ),
+      );
+      const orderNotif = receivedEvents.find(
+        (e) => e.event === 'notification' && e.data.type === 'order_created' && e.data.order_id === orderRes.body.data.id,
+      )!.data;
+      assert.equal(orderNotif.order_number, orderRes.body.data.order_number);
+      assert.equal(orderNotif.customer_name, 'سارا اعلان‌تست');
+      assert.equal('email' in orderNotif, false);
+      assert.equal('phone' in orderNotif, false);
+
+      // 5) Submit honeypot spam comment -> must NOT emit any notification
+      const spamRes = await reqJson(baseUrl, 'POST', `/api/v1/store/blog/posts/${postSlug}/comments`, {
+        body: {
+          author_name: 'ربات هرزنامه',
+          author_email: 'bot@spam.example',
+          body: 'این یک دیدگاه هرزنامه تستی است.',
+          website: 'http://spam.example',
+        },
+      });
+      assert.equal(spamRes.status, 201);
+
+      // 6) Submit legitimate public comment -> expects comment_created SSE event
+      const validComment = await reqJson<{ data: { id: string } }>(
+        baseUrl,
+        'POST',
+        `/api/v1/store/blog/posts/${postSlug}/comments`,
+        {
+          body: {
+            author_name: 'رضا خواننده',
+            author_email: 'reza-reader@test.ir',
+            body: 'مطلب بسیار مفید و کاملی بود، سپاس از شما.',
+          },
+        },
+      );
+      assert.equal(validComment.status, 201);
+
+      await readUntil(() =>
+        receivedEvents.some(
+          (e) =>
+            e.event === 'notification' &&
+            e.data.type === 'comment_created' &&
+            e.data.comment_id === validComment.body.data.id,
+        ),
+      );
+      const commentNotifs = receivedEvents.filter((e) => e.event === 'notification' && e.data.type === 'comment_created');
+      assert.equal(commentNotifs.length, 1, 'Honeypot spam comment must not emit a live notification');
+      assert.equal(commentNotifs[0].data.author_name, 'رضا خواننده');
+      assert.equal('author_email' in commentNotifs[0].data, false);
+      assert.equal('ip' in commentNotifs[0].data, false);
+
+      // 7) Snapshot endpoint returns both recent notifications
+      const recentRes = await reqJson<{ data: { notifications: Array<{ type: string }> } }>(
+        baseUrl,
+        'GET',
+        '/api/v1/admin/notifications/recent',
+        { cookies: ownerCookies },
+      );
+      assert.equal(recentRes.status, 200);
+      assert.ok(recentRes.body.data.notifications.some((n) => n.type === 'order_created'));
+      assert.ok(recentRes.body.data.notifications.some((n) => n.type === 'comment_created'));
+    } finally {
+      abortCtrl.abort();
+      await reader.cancel().catch(() => {});
+    }
+  });
 });
 
 

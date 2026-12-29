@@ -20,9 +20,37 @@ const JALALI_MONTHS = [
 ];
 
 const JALALI_WEEKDAYS = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
+const JALALI_SEASONS = [
+  { quarter: 1, name: 'بهار', monthsLabel: 'فروردین تا خرداد' },
+  { quarter: 2, name: 'تابستان', monthsLabel: 'تیر تا شهریور' },
+  { quarter: 3, name: 'پاییز', monthsLabel: 'مهر تا آذر' },
+  { quarter: 4, name: 'زمستان', monthsLabel: 'دی تا اسفند' },
+] as const;
 const TEHRAN_OFFSET_MS = 210 * 60 * 1000;
 
 export type JalaliRangePreset = 'today' | 'this_week' | 'this_month' | 'this_year' | 'custom';
+export type ReportGroupBy = 'hour' | 'day' | 'week' | 'month' | 'quarter';
+export type FunnelRangePreset = 'today' | 'this_month' | 'last_3_months';
+
+export interface RevenueAnalysisRow {
+  key: string;
+  label: string;
+  short_label: string;
+  period_months_label?: string;
+  orders_count: number;
+  paid_orders_count: number;
+  gross_revenue_rial: number;
+  refunded_rial: number;
+  revenue_rial: number;
+  avg_order_value_rial: number;
+  share_percent: number;
+  growth_percent: number | null;
+}
+
+export interface RevenueAnalysisReport {
+  monthly: RevenueAnalysisRow[];
+  quarterly: RevenueAnalysisRow[];
+}
 
 export interface ResolvedJalaliPeriod {
   preset: JalaliRangePreset;
@@ -169,9 +197,52 @@ function resolveJalaliPeriod(
   };
 }
 
+function resolveFunnelRangePeriod(
+  range: FunnelRangePreset,
+  now: Date,
+): { range: FunnelRangePreset; label: string; fromIso: string; toIso: string } {
+  const nowParts = toTehranDateParts(now.toISOString());
+  const todayEndMs = jalaliEndOfDayUtcMs(nowParts.jy, nowParts.jm, nowParts.jd);
+
+  if (range === 'today') {
+    const todayStartMs = jalaliStartOfDayUtcMs(nowParts.jy, nowParts.jm, nowParts.jd);
+    return {
+      range,
+      label: `امروز (${nowParts.jd} ${JALALI_MONTHS[nowParts.jm - 1]} ${nowParts.jy})`,
+      fromIso: new Date(todayStartMs).toISOString(),
+      toIso: new Date(todayEndMs).toISOString(),
+    };
+  }
+
+  if (range === 'this_month') {
+    const monthStartMs = jalaliStartOfDayUtcMs(nowParts.jy, nowParts.jm, 1);
+    return {
+      range,
+      label: `${JALALI_MONTHS[nowParts.jm - 1]} ${nowParts.jy}`,
+      fromIso: new Date(monthStartMs).toISOString(),
+      toIso: new Date(todayEndMs).toISOString(),
+    };
+  }
+
+  // last_3_months: 3 continuous Jalali months ending in current month
+  let startMonth = nowParts.jm - 2;
+  let startYear = nowParts.jy;
+  while (startMonth <= 0) {
+    startMonth += 12;
+    startYear -= 1;
+  }
+  const startMs = jalaliStartOfDayUtcMs(startYear, startMonth, 1);
+  return {
+    range: 'last_3_months',
+    label: `۳ ماه اخیر (${JALALI_MONTHS[startMonth - 1]} تا ${JALALI_MONTHS[nowParts.jm - 1]} ${nowParts.jy})`,
+    fromIso: new Date(startMs).toISOString(),
+    toIso: new Date(todayEndMs).toISOString(),
+  };
+}
+
 function getBucketKey(
   iso: string,
-  groupBy: 'hour' | 'day' | 'week' | 'month',
+  groupBy: ReportGroupBy,
   calendar: 'jalali' | 'gregorian',
 ): { key: string; label: string; short_label: string } {
   const p = toTehranDateParts(iso);
@@ -181,6 +252,16 @@ function getBucketKey(
     return { key, label: `ساعت ${hh}:00 — ${p.jd} ${JALALI_MONTHS[p.jm - 1]}`, short_label: `${hh}:00` };
   }
   if (calendar === 'jalali') {
+    if (groupBy === 'quarter') {
+      const q = Math.floor((p.jm - 1) / 3) + 1;
+      const season = JALALI_SEASONS[q - 1];
+      const key = `${p.jy}-Q${q}`;
+      return {
+        key,
+        label: `${season.name} ${p.jy} (فصل ${q})`,
+        short_label: `${season.name} ${p.jy}`,
+      };
+    }
     if (groupBy === 'month') {
       const key = `${p.jy}-${String(p.jm).padStart(2, '0')}`;
       return { key, label: `${JALALI_MONTHS[p.jm - 1]} ${p.jy}`, short_label: JALALI_MONTHS[p.jm - 1] };
@@ -200,6 +281,11 @@ function getBucketKey(
       label: `${p.jd} ${JALALI_MONTHS[p.jm - 1]} ${p.jy}`,
       short_label: `${p.jd} ${JALALI_MONTHS[p.jm - 1]}`,
     };
+  }
+  if (groupBy === 'quarter') {
+    const q = Math.floor((p.month - 1) / 3) + 1;
+    const key = `${p.year}-Q${q}`;
+    return { key, label: `${p.year} Q${q}`, short_label: `Q${q}` };
   }
   if (groupBy === 'month') {
     const key = `${p.year}-${String(p.month).padStart(2, '0')}`;
@@ -250,7 +336,7 @@ function calcGrowth(cur: number, prev: number): number | null {
 function buildContinuousBuckets(
   fromIso: string,
   toIso: string,
-  groupBy: 'hour' | 'day' | 'week' | 'month',
+  groupBy: ReportGroupBy,
   calendar: 'jalali' | 'gregorian',
   isThisWeek: boolean,
 ) {
@@ -272,6 +358,33 @@ function buildContinuousBuckets(
         revenue_rial: 0,
       });
       void baseMs;
+    }
+    return buckets;
+  }
+
+  if (groupBy === 'quarter' && calendar === 'jalali') {
+    const startP = toTehranDateParts(fromIso);
+    const endP = toTehranDateParts(toIso);
+    let y = startP.jy;
+    let q = Math.floor((startP.jm - 1) / 3) + 1;
+    const endQ = Math.floor((endP.jm - 1) / 3) + 1;
+    let guard = 0;
+    while ((y < endP.jy || (y === endP.jy && q <= endQ)) && guard < 16) {
+      const season = JALALI_SEASONS[q - 1];
+      const key = `${y}-Q${q}`;
+      buckets.set(key, {
+        key,
+        label: `${season.name} ${y} (فصل ${q})`,
+        short_label: `${season.name} ${y}`,
+        orders_count: 0,
+        revenue_rial: 0,
+      });
+      q += 1;
+      if (q > 4) {
+        q = 1;
+        y += 1;
+      }
+      guard++;
     }
     return buckets;
   }
@@ -421,6 +534,18 @@ export class ReportsService {
     };
   }
 
+  getConversionFunnelByRange(range: FunnelRangePreset) {
+    const resolved = resolveFunnelRangePeriod(range, this.clock.now());
+    const funnel = this.getConversionFunnel(resolved.fromIso, resolved.toIso);
+    return {
+      range: resolved.range,
+      label: resolved.label,
+      from_iso: resolved.fromIso,
+      to_iso: resolved.toIso,
+      funnel,
+    };
+  }
+
   getMonthlySalesSeries(monthsCount = 6) {
     const safeMonths = Math.min(24, Math.max(1, Math.round(monthsCount)));
     const now = this.clock.now();
@@ -476,6 +601,143 @@ export class ReportsService {
     }
 
     return Array.from(buckets.values());
+  }
+
+  getRevenueAnalysis(options?: { monthsCount?: number; quartersCount?: number; untilIso?: string }): RevenueAnalysisReport {
+    const safeMonths = Math.min(24, Math.max(3, Math.round(options?.monthsCount ?? 12)));
+    const safeQuarters = Math.min(8, Math.max(2, Math.round(options?.quartersCount ?? 4)));
+    const endIso = options?.untilIso ?? this.clock.now().toISOString();
+    const endParts = toTehranDateParts(endIso);
+
+    type BucketEntry = {
+      key: string;
+      label: string;
+      short_label: string;
+      period_months_label?: string;
+      jy: number;
+      startMonth: number;
+      orders_count: number;
+      paid_orders_count: number;
+      gross_revenue_rial: number;
+      refunded_rial: number;
+      revenue_rial: number;
+    };
+
+    const monthEntries: BucketEntry[] = [];
+    for (let offset = safeMonths - 1; offset >= 0; offset--) {
+      let m = endParts.jm - offset;
+      let y = endParts.jy;
+      while (m <= 0) {
+        m += 12;
+        y -= 1;
+      }
+      monthEntries.push({
+        key: `${y}-${String(m).padStart(2, '0')}`,
+        label: `${JALALI_MONTHS[m - 1]} ${y}`,
+        short_label: JALALI_MONTHS[m - 1],
+        jy: y,
+        startMonth: m,
+        orders_count: 0,
+        paid_orders_count: 0,
+        gross_revenue_rial: 0,
+        refunded_rial: 0,
+        revenue_rial: 0,
+      });
+    }
+
+    const endQuarter = Math.floor((endParts.jm - 1) / 3) + 1;
+    const quarterEntries: BucketEntry[] = [];
+    for (let offset = safeQuarters - 1; offset >= 0; offset--) {
+      let q = endQuarter - offset;
+      let y = endParts.jy;
+      while (q <= 0) {
+        q += 4;
+        y -= 1;
+      }
+      const season = JALALI_SEASONS[q - 1];
+      quarterEntries.push({
+        key: `${y}-Q${q}`,
+        label: `${season.name} ${y} (فصل ${q})`,
+        short_label: `${season.name} ${y}`,
+        period_months_label: season.monthsLabel,
+        jy: y,
+        startMonth: (q - 1) * 3 + 1,
+        orders_count: 0,
+        paid_orders_count: 0,
+        gross_revenue_rial: 0,
+        refunded_rial: 0,
+        revenue_rial: 0,
+      });
+    }
+
+    const monthMap = new Map(monthEntries.map((e) => [e.key, e]));
+    const quarterMap = new Map(quarterEntries.map((e) => [e.key, e]));
+
+    const earliestMonthMs = jalaliStartOfDayUtcMs(monthEntries[0].jy, monthEntries[0].startMonth, 1);
+    const earliestQuarterMs = jalaliStartOfDayUtcMs(quarterEntries[0].jy, quarterEntries[0].startMonth, 1);
+    const sinceIso = new Date(Math.min(earliestMonthMs, earliestQuarterMs)).toISOString();
+
+    const orders = this.db.all<{ status: string; total_rial: number; refunded_rial: number; created_at: string }>(
+      `SELECT status, total_rial, refunded_rial, created_at
+       FROM orders
+       WHERE created_at >= ? AND created_at <= ?
+       ORDER BY created_at ASC`,
+      sinceIso,
+      endIso,
+    );
+
+    const accumulate = (bucket: BucketEntry | undefined, o: { status: string; total_rial: number; refunded_rial: number }) => {
+      if (!bucket) return;
+      bucket.orders_count += 1;
+      if (o.status === 'processing' || o.status === 'completed' || o.status === 'refunded') {
+        const gross = Math.max(0, Number(o.total_rial || 0));
+        const refunded = Math.min(gross, Math.max(0, Number(o.refunded_rial || 0)));
+        bucket.gross_revenue_rial += gross;
+        bucket.refunded_rial += refunded;
+        bucket.revenue_rial += Math.max(0, gross - refunded);
+        if (o.status === 'processing' || o.status === 'completed') {
+          bucket.paid_orders_count += 1;
+        }
+      }
+    };
+
+    for (const o of orders) {
+      if (o.status === 'cancelled' || o.status === 'failed') continue;
+      const p = toTehranDateParts(o.created_at);
+      const mKey = `${p.jy}-${String(p.jm).padStart(2, '0')}`;
+      const q = Math.floor((p.jm - 1) / 3) + 1;
+      const qKey = `${p.jy}-Q${q}`;
+      accumulate(monthMap.get(mKey), o);
+      accumulate(quarterMap.get(qKey), o);
+    }
+
+    const finalize = (entries: BucketEntry[]): RevenueAnalysisRow[] => {
+      const totalNet = entries.reduce((sum, e) => sum + e.revenue_rial, 0);
+      return entries.map((e, idx) => {
+        const prevNet = idx > 0 ? entries[idx - 1].revenue_rial : 0;
+        const avgOrderValue = e.paid_orders_count > 0 ? Math.round(e.revenue_rial / e.paid_orders_count) : 0;
+        const sharePercent = totalNet > 0 ? Number(((e.revenue_rial / totalNet) * 100).toFixed(1)) : 0;
+        return {
+          key: e.key,
+          label: e.label,
+          short_label: e.short_label,
+          period_months_label: e.period_months_label,
+          orders_count: e.orders_count,
+          paid_orders_count: e.paid_orders_count,
+          gross_revenue_rial: e.gross_revenue_rial,
+          refunded_rial: e.refunded_rial,
+          revenue_rial: e.revenue_rial,
+          avg_order_value_rial: avgOrderValue,
+          share_percent: sharePercent,
+          growth_percent: idx === 0 ? null : calcGrowth(e.revenue_rial, prevNet),
+        };
+      });
+    };
+
+    return {
+      monthly: finalize(monthEntries),
+      quarterly: finalize(quarterEntries),
+    };
   }
 
   getDashboardKpis(options?: {
@@ -631,6 +893,10 @@ export class ReportsService {
     );
 
     const conversionFunnel = this.getConversionFunnel(funnelFromIso, funnelToIso);
+    const revenueAnalysis = this.getRevenueAnalysis({
+      monthsCount: Math.max(6, Math.min(12, Math.round(months))),
+      quartersCount: 4,
+    });
 
     return {
       kpis: {
@@ -643,6 +909,7 @@ export class ReportsService {
       },
       period_summary: periodSummary,
       monthly_sales: monthlySales,
+      revenue_analysis: revenueAnalysis,
       conversion_funnel: conversionFunnel,
       recent_orders: recentOrders,
       pending_comments: pendingComments,
@@ -650,7 +917,7 @@ export class ReportsService {
   }
 
   getSalesReport(input: {
-    groupBy: 'hour' | 'day' | 'week' | 'month';
+    groupBy: ReportGroupBy;
     calendar: 'jalali' | 'gregorian';
     days: number;
     preset?: JalaliRangePreset;
@@ -673,7 +940,7 @@ export class ReportsService {
       ? resolved.prevToIso
       : new Date(new Date(sinceIso).getTime() - 1).toISOString();
 
-    const effectiveGroupBy: 'hour' | 'day' | 'week' | 'month' =
+    const effectiveGroupBy: ReportGroupBy =
       resolved?.preset === 'today' && input.groupBy === 'day' ? 'hour' : input.groupBy;
 
     const orders = this.db.all<{
@@ -803,6 +1070,11 @@ export class ReportsService {
     const currentSummary = summarizeOrderRows(orders);
     const prevSummary = summarizeOrderRows(prevOrders);
     const conversionFunnel = this.getConversionFunnel(sinceIso, untilIso);
+    const revenueAnalysis = this.getRevenueAnalysis({
+      monthsCount: 12,
+      quartersCount: 4,
+      untilIso,
+    });
 
     return {
       period: resolved
@@ -830,6 +1102,7 @@ export class ReportsService {
         customers_growth_percent: calcGrowth(currentSummary.uniqueCustomers, prevSummary.uniqueCustomers),
       },
       timeseries: Array.from(buckets.values()),
+      revenue_analysis: revenueAnalysis,
       conversion_funnel: conversionFunnel,
       status_counts: statusCounts,
       top_products: topProducts,
@@ -877,6 +1150,13 @@ function parsePresetParam(raw: unknown): JalaliRangePreset | undefined {
   return undefined;
 }
 
+function parseFunnelRangeParam(raw: unknown): FunnelRangePreset {
+  if (raw === 'today' || raw === 'this_month' || raw === 'last_3_months') {
+    return raw;
+  }
+  return 'this_month';
+}
+
 export class ReportsHandler {
   private readonly service: ReportsService;
   private readonly funnel?: FunnelTracker;
@@ -895,16 +1175,26 @@ export class ReportsHandler {
     res.json({ data: this.service.getDashboardKpis({ months, preset, from, to }) });
   };
 
+  dashboardFunnel = (req: Request, res: Response): void => {
+    const range = parseFunnelRangeParam(req.query.range);
+    res.json({ data: this.service.getConversionFunnelByRange(range) });
+  };
+
   sales = (req: Request, res: Response): void => {
     const rawGroup = req.query.group_by;
-    const groupBy: 'hour' | 'day' | 'week' | 'month' =
-      rawGroup === 'month' || rawGroup === 'week' || rawGroup === 'hour' ? rawGroup : 'day';
+    const groupBy: ReportGroupBy =
+      rawGroup === 'quarter' || rawGroup === 'month' || rawGroup === 'week' || rawGroup === 'hour' ? rawGroup : 'day';
     const calendar = req.query.calendar === 'gregorian' ? 'gregorian' : 'jalali';
     const days = Math.min(365, Math.max(1, Number(req.query.days || 30)));
     const preset = parsePresetParam(req.query.preset);
     const from = typeof req.query.from === 'string' ? req.query.from : undefined;
     const to = typeof req.query.to === 'string' ? req.query.to : undefined;
     res.json({ data: this.service.getSalesReport({ groupBy, calendar, days, preset, from, to }) });
+  };
+
+  salesFunnel = (req: Request, res: Response): void => {
+    const range = parseFunnelRangeParam(req.query.range);
+    res.json({ data: this.service.getConversionFunnelByRange(range) });
   };
 
   exportCsv = (_req: Request, res: Response): void => {
@@ -945,7 +1235,9 @@ export class ReportsHandler {
 export function createReportsAdminRouter(handler: ReportsHandler, requirePerm: (p: string) => RequestHandler): Router {
   const router = Router();
   router.get('/dashboard', requirePerm('dashboard.view'), asyncHandler(handler.dashboard));
+  router.get('/dashboard/funnel', requirePerm('dashboard.view'), asyncHandler(handler.dashboardFunnel));
   router.get('/sales', requirePerm('reports.view'), asyncHandler(handler.sales));
+  router.get('/sales/funnel', requirePerm('reports.view'), asyncHandler(handler.salesFunnel));
   router.get('/export.csv', requirePerm('reports.view'), asyncHandler(handler.exportCsv));
   return router;
 }

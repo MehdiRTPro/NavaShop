@@ -7,8 +7,14 @@ import {
   appendJalaliRangeQuery,
   type JalaliRangeValue,
 } from '../../components/charts/JalaliRangeFilter';
-import { ConversionFunnelChart, type ConversionFunnelData } from '../../components/charts/ConversionFunnelChart';
+import {
+  ConversionFunnelChart,
+  type ConversionFunnelData,
+  type FunnelRangeOption,
+  type FunnelRangeResponse,
+} from '../../components/charts/ConversionFunnelChart';
 import { MonthlySalesChart, type SalesSeriesPoint } from '../../components/charts/MonthlySalesChart';
+import { RevenueAnalysisPanel, type RevenueAnalysisData } from '../../components/charts/RevenueAnalysisPanel';
 import { ReportsKpiStrip, type SalesReportSummary } from '../../components/charts/ReportsKpiStrip';
 import { PageLoadingState } from '../../components/ui/loading';
 import { EmptyState, ErrorBanner, StatusText, Surface } from '../../components/ui/primitives';
@@ -35,6 +41,7 @@ interface DashboardData {
   };
   period_summary?: DashboardPeriodSummary;
   monthly_sales?: SalesSeriesPoint[];
+  revenue_analysis?: RevenueAnalysisData;
   conversion_funnel?: ConversionFunnelData;
   recent_orders: {
     id: string;
@@ -67,6 +74,7 @@ export function DashboardPage() {
   const { settings, hasPermission } = useAuth();
   const [chartMonths, setChartMonths] = useState<6 | 12>(6);
   const [jalaliRange, setJalaliRange] = useState<JalaliRangeValue | null>(null);
+  const [funnelRange, setFunnelRange] = useState<FunnelRangeOption | null>(null);
 
   const queryParams = new URLSearchParams();
   if (jalaliRange) {
@@ -79,6 +87,15 @@ export function DashboardPage() {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['admin-dashboard', jalaliRange ? jalaliRange.preset : `months-${chartMonths}`, jalaliRange?.fromIso, jalaliRange?.toIso],
     queryFn: () => apiFetch<{ data: DashboardData }>(queryUrl).then((r) => r.data),
+  });
+
+  const funnelQuery = useQuery({
+    queryKey: ['admin-dashboard-funnel', funnelRange],
+    enabled: Boolean(funnelRange),
+    queryFn: () =>
+      apiFetch<{ data: FunnelRangeResponse }>(`/api/v1/admin/reports/dashboard/funnel?range=${funnelRange}`).then(
+        (r) => r.data,
+      ),
   });
 
   if (error) {
@@ -271,11 +288,27 @@ export function DashboardPage() {
             }
           />
 
+          {/* Monthly & Quarterly Revenue Analysis Chart & Table */}
+          <RevenueAnalysisPanel
+            data={data?.revenue_analysis}
+            currencyDisplay={settings.currency_display}
+            persianDigits={settings.persian_digits}
+            defaultPeriod="quarterly"
+            height={260}
+          />
+
           {/* Shopping Cart Conversion Funnel Chart */}
           <ConversionFunnelChart
-            data={data?.conversion_funnel}
+            data={funnelRange ? (funnelQuery.data?.funnel ?? data?.conversion_funnel) : data?.conversion_funnel}
             persianDigits={settings.persian_digits}
-            timeframeLabel={periodSummary?.label || `${formatNumber(chartMonths, settings.persian_digits)} ماه اخیر`}
+            timeframeLabel={
+              funnelRange
+                ? funnelQuery.data?.label
+                : periodSummary?.label || `${formatNumber(chartMonths, settings.persian_digits)} ماه اخیر`
+            }
+            selectedRange={funnelRange}
+            onRangeChange={setFunnelRange}
+            loading={Boolean(funnelRange) && funnelQuery.isFetching}
           />
 
           {/* Recent Orders & Pending Comments */}

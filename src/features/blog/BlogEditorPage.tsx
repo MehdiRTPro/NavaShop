@@ -449,7 +449,7 @@ export function BlogEditorPage() {
               placeholder="عنوان مقاله را اینجا بنویسید..."
               className="w-full text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none bg-transparent"
             />
-            <textarea
+            <Textarea
               value={excerpt}
               onChange={(e) => {
                 setExcerpt(e.target.value);
@@ -457,7 +457,8 @@ export function BlogEditorPage() {
               }}
               rows={2}
               placeholder="چکیده کوتاه مقاله برای نمایش در فهرست وبلاگ (اختیاری)..."
-              className="w-full text-sm text-slate-600 dark:text-slate-300 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none bg-transparent resize-none leading-relaxed"
+              className="!bg-transparent !border-0 !ring-0 !rounded-none !pr-0 !py-0 focus:!border-0 focus:!ring-0 text-sm text-slate-600 dark:text-slate-300 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none leading-relaxed"
+              voiceButtonClassName="bottom-0 left-0"
             />
           </div>
 

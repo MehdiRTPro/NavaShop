@@ -1,6 +1,9 @@
-import React from 'react';
-import { Loader2 } from 'lucide-react';
+import React, { useCallback, useRef, useState } from 'react';
+import { Loader2, Mic } from 'lucide-react';
 import { formatNumber } from '../../lib/money';
+import { insertTranscriptText } from '../../lib/tinyasr/transcript';
+import type { TranscriptInsertMode } from '../../lib/tinyasr/types';
+import { VoiceInputModal } from '../voice/VoiceInputModal';
 import { LoadingStatusHeader, TableShimmerBody } from './loading';
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -85,14 +88,86 @@ export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttrib
 );
 Select.displayName = 'Select';
 
-export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(
-  ({ className = '', ...props }, ref) => (
-    <textarea
-      ref={ref}
-      className={`w-full px-3 py-2 text-sm leading-relaxed bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-teal-700 dark:focus:border-teal-400 focus:ring-1 focus:ring-teal-700 dark:focus:ring-teal-400 disabled:bg-slate-100 dark:disabled:bg-slate-800/70 dark:disabled:text-slate-400 ${className}`}
-      {...props}
-    />
-  ),
+export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  enableVoice?: boolean;
+  voiceButtonClassName?: string;
+}
+
+export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
+  ({ className = '', enableVoice = true, voiceButtonClassName = '', disabled, readOnly, ...props }, ref) => {
+    const internalRef = useRef<HTMLTextAreaElement | null>(null);
+    const [voiceOpen, setVoiceOpen] = useState(false);
+    const [snapshotText, setSnapshotText] = useState('');
+
+    const showVoiceButton = enableVoice !== false && !disabled && !readOnly;
+
+    const assignRef = useCallback(
+      (node: HTMLTextAreaElement | null) => {
+        internalRef.current = node;
+        if (typeof ref === 'function') {
+          ref(node);
+        } else if (ref) {
+          ref.current = node;
+        }
+      },
+      [ref],
+    );
+
+    const handleOpenVoice = useCallback(() => {
+      const currentValue = internalRef.current?.value ?? (typeof props.value === 'string' ? props.value : '');
+      setSnapshotText(currentValue);
+      setVoiceOpen(true);
+    }, [props.value]);
+
+    const handleConfirmVoice = useCallback((recognizedText: string, mode: TranscriptInsertMode) => {
+      setVoiceOpen(false);
+      const el = internalRef.current;
+      if (!el) return;
+
+      const nextValue = insertTranscriptText(el.value, recognizedText, mode);
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      if (valueSetter) {
+        valueSetter.call(el, nextValue);
+      } else {
+        el.value = nextValue;
+      }
+
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.focus();
+    }, []);
+
+    return (
+      <div className="relative w-full">
+        <textarea
+          ref={assignRef}
+          disabled={disabled}
+          readOnly={readOnly}
+          className={`w-full px-3 py-2 text-sm leading-relaxed bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-teal-700 dark:focus:border-teal-400 focus:ring-1 focus:ring-teal-700 dark:focus:ring-teal-400 disabled:bg-slate-100 dark:disabled:bg-slate-800/70 dark:disabled:text-slate-400 ${className} ${showVoiceButton ? 'pl-11' : ''}`}
+          {...props}
+        />
+        {showVoiceButton && (
+          <button
+            type="button"
+            onClick={handleOpenVoice}
+            aria-label="تایپ صوتی فارسی (آفلاین)"
+            title="تایپ صوتی فارسی (آفلاین)"
+            className={`absolute bottom-2 left-2 inline-flex items-center justify-center w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-800/90 text-slate-500 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 hover:border-teal-300 dark:hover:border-teal-700 hover:bg-teal-50/70 dark:hover:bg-teal-950/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 dark:focus-visible:outline-teal-400 transition-colors cursor-pointer no-print ${voiceButtonClassName}`}
+          >
+            <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        )}
+        {voiceOpen && (
+          <VoiceInputModal
+            open={voiceOpen}
+            existingText={snapshotText}
+            onConfirm={handleConfirmVoice}
+            onClose={() => setVoiceOpen(false)}
+          />
+        )}
+      </div>
+    );
+  },
 );
 Textarea.displayName = 'Textarea';
 

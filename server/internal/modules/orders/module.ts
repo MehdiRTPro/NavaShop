@@ -16,6 +16,7 @@ import { DevMockPaymentProvider, ManualPaymentProvider, type PaymentProvider, ty
 import type { SettingsService } from '../settings/service.ts';
 import type { ShippingService } from '../shipping/module.ts';
 import type { FunnelTracker } from '../reports/funnel.ts';
+import type { NotificationHub } from '../../platform/notifications.ts';
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { asyncHandler } from '../../platform/middleware.ts';
 import { buildOrdersReportXlsx } from './export-xlsx.ts';
@@ -594,6 +595,7 @@ export class OrdersService {
   private readonly audit: AuditRecorder;
   private readonly config: AppConfig;
   private readonly funnel?: FunnelTracker;
+  private readonly notifications?: NotificationHub;
   private readonly providers = new Map<string, PaymentProvider>();
 
   constructor(deps: {
@@ -608,6 +610,7 @@ export class OrdersService {
     audit: AuditRecorder;
     config: AppConfig;
     funnel?: FunnelTracker;
+    notifications?: NotificationHub;
   }) {
     this.repo = deps.repo;
     this.cart = deps.cart;
@@ -620,6 +623,7 @@ export class OrdersService {
     this.audit = deps.audit;
     this.config = deps.config;
     this.funnel = deps.funnel;
+    this.notifications = deps.notifications;
 
     this.providers.set('manual', new ManualPaymentProvider());
     if (this.config.nodeEnv !== 'production') {
@@ -839,7 +843,16 @@ export class OrdersService {
     });
 
     const created = this.repo.findByIdempotencyKey(idempotencyKey)!;
-    return this.hydrateDetail(created);
+    const detail = this.hydrateDetail(created);
+    this.notifications?.publishOrderCreated({
+      order_id: detail.id,
+      order_number: detail.order_number,
+      customer_name: detail.customer?.full_name || 'مشتری',
+      total_rial: detail.total_rial,
+      item_count: detail.items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0),
+      created_at: detail.created_at,
+    });
+    return detail;
   }
 
   listAdmin(filters: { status?: OrderStatus; search?: string }, pg: PaginationParams) {

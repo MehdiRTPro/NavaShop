@@ -10,6 +10,7 @@ import type { AppConfig } from './internal/platform/config.ts';
 import type { AppDatabase } from './internal/platform/db.ts';
 import { Errors } from './internal/platform/errors.ts';
 import { LiveLogHub } from './internal/platform/live-logs.ts';
+import { NotificationHub, createNotificationsRouter } from './internal/platform/notifications.ts';
 import type { Logger } from './internal/platform/logger.ts';
 import {
   accessLogMiddleware,
@@ -88,6 +89,7 @@ import { asyncHandler } from './internal/platform/middleware.ts';
 export interface AppInstance {
   app: Express;
   liveLogs: LiveLogHub;
+  notifications: NotificationHub;
   services: {
     audit: AuditService;
     setup: SetupService;
@@ -124,6 +126,7 @@ export function createApp(deps: {
   app.set('trust proxy', 1);
 
   const liveLogs = new LiveLogHub(300);
+  const notifications = new NotificationHub(60);
   const unsubscribeLogger = logger.subscribe((entry) => {
     if (entry.msg === 'http_request' || entry.msg === 'request_error') return;
     liveLogs.publishSystemLog({
@@ -169,7 +172,7 @@ export function createApp(deps: {
   const mediaService = new MediaService(mediaRepo, config, clock, auditService);
 
   const blogRepo = new BlogRepository(db);
-  const blogService = new BlogService(blogRepo, settingsService, clock, auditService);
+  const blogService = new BlogService(blogRepo, settingsService, clock, auditService, notifications);
 
   const categoriesRepo = new CategoriesRepository(db);
   const categoriesService = new CategoriesService(categoriesRepo, clock);
@@ -211,6 +214,7 @@ export function createApp(deps: {
     audit: auditService,
     config,
     funnel: funnelTracker,
+    notifications,
   });
 
   const reportsService = new ReportsService(db, clock);
@@ -283,6 +287,7 @@ export function createApp(deps: {
   adminRouter.use('/users', createUsersRouter(usersHandler, requirePermission));
   adminRouter.use('/settings', createSettingsRouter(settingsHandler, requirePermission));
   adminRouter.use('/audit-logs', createAuditRouter(auditHandler, requirePermission));
+  adminRouter.use('/notifications', createNotificationsRouter(notifications));
   adminRouter.use('/media', createMediaAdminRouter(mediaHandler, requirePermission));
   adminRouter.use('/blog', createBlogAdminRouter(blogHandler, requirePermission));
   adminRouter.use('/categories', createCategoriesAdminRouter(categoriesHandler, requirePermission));
@@ -354,6 +359,7 @@ export function createApp(deps: {
   return {
     app,
     liveLogs,
+    notifications,
     services: {
       audit: auditService,
       setup: setupService,
