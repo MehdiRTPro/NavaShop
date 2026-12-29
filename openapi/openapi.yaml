@@ -1,0 +1,500 @@
+openapi: 3.0.3
+info:
+  title: NovaShop Headless Commerce & Blog API
+  version: 1.0.0
+  description: |
+    Headless Persian (RTL) Store + Virgool-style Blog Platform API.
+    All monetary values in requests and responses are integer Rials (`*_rial`).
+    All timestamps are ISO-8601 UTC; display conversion to Asia/Tehran + Jalali occurs in the client.
+servers:
+  - url: http://localhost:3000
+    description: Local Development Server
+components:
+  securitySchemes:
+    StaffCookieAuth:
+      type: apiKey
+      in: cookie
+      name: nv_staff_session
+      description: HttpOnly staff session cookie (must be paired with X-CSRF-Token header on mutations).
+    CsrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    CustomerBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived HS256 access token for storefront customers.
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: VALIDATION_ERROR }
+            message: { type: string }
+            details: { nullable: true }
+            request_id: { type: string }
+    PaginationMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        total_pages: { type: integer }
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        '200': { description: OK }
+  /readyz:
+    get:
+      summary: Readiness probe (verifies SQLite + setup status)
+      responses:
+        '200': { description: Ready }
+  /api/v1/setup/status:
+    get:
+      summary: Check whether initial owner setup is complete
+      responses:
+        '200':
+          description: Setup state
+          content:
+            application/json:
+              example: { data: { installed: false } }
+  /api/v1/setup/install:
+    post:
+      summary: Atomically create the first Owner and lock setup permanently
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_name, full_name, email, password, password_confirmation, currency_display]
+              properties:
+                store_name: { type: string }
+                full_name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string }
+                password_confirmation: { type: string }
+                currency_display: { type: string, enum: [toman, rial] }
+      responses:
+        '201': { description: Installed }
+        '410': { description: Setup already completed }
+  /api/v1/admin/auth/login:
+    post:
+      summary: Staff panel login (sets HttpOnly session cookie + CSRF token)
+      responses:
+        '200': { description: Authenticated }
+        '401': { description: Invalid credentials }
+        '429': { description: Rate limited or account locked }
+  /api/v1/admin/auth/me:
+    get:
+      summary: Get current authenticated staff profile, roles, permissions, and CSRF token
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Current user }
+  /api/v1/admin/auth/logout:
+    post:
+      summary: Invalidate staff session
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '204': { description: Logged out }
+  /api/v1/admin/auth/change-password:
+    post:
+      summary: Change current staff password (requires current_password)
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '200': { description: Password updated }
+  /api/v1/admin/users:
+    get:
+      summary: "List staff users (Permission: users.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Paginated users }
+    post:
+      summary: "Create staff user (Permission: users.create)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Created }
+  /api/v1/admin/users/{id}/roles:
+    put:
+      summary: "Assign roles to staff user (Permission: users.assign_roles; blocks self-edit & escalation)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Roles updated }
+  /api/v1/admin/rbac/roles:
+    get:
+      summary: "List roles and permission codes (Permission: roles.manage)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Roles list }
+    post:
+      summary: "Create custom role (Permission: roles.manage)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Created }
+  /api/v1/admin/settings:
+    get:
+      summary: "Get store settings (Permission: settings.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Settings }
+    put:
+      summary: "Update store settings (Permission: settings.update)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '200': { description: Updated }
+  /api/v1/admin/media:
+    get:
+      summary: "List media library assets (Permission: media.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Paginated media }
+    post:
+      summary: "Upload image asset with magic-byte sniffing (Permission: media.upload)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Uploaded }
+  /api/v1/admin/blog/posts:
+    get:
+      summary: "List blog posts (Permission: blog.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Paginated posts }
+    post:
+      summary: "Create blog post from Tiptap JSON (Permission: blog.create; blog.publish for published/scheduled)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Created }
+  /api/v1/admin/blog/posts/{id}:
+    put:
+      summary: "Update post (Permission: blog.update_any or blog.update_own on own posts)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Updated }
+  /api/v1/admin/blog/comments:
+    get:
+      summary: "List comments moderation queue (Permission: blog.comments_moderate)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Comments list }
+  /api/v1/admin/products:
+    get:
+      summary: "List store products (Permission: products.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Paginated products }
+    post:
+      summary: "Create simple or variable product (Permission: products.create)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Created }
+  /api/v1/admin/products/bulk:
+    patch:
+      summary: "Bulk update product prices and stock status (Permission: products.update)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '200': { description: Updated count and IDs }
+  /api/v1/admin/inventory/adjust:
+    post:
+      summary: "Adjust stock with mandatory reason and ledger entry (Permission: inventory.adjust)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Adjusted }
+  /api/v1/admin/coupons:
+    get:
+      summary: "List coupons with hydrated category and customer targets (Permission: coupons.manage)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Paginated coupons }
+    post:
+      summary: "Create coupon with optional category_ids and customer_ids allowlists (Permission: coupons.manage)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Created }
+  /api/v1/admin/coupons/targets:
+    get:
+      summary: "List selectable product categories and customers for coupon targeting (Permission: coupons.manage)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Target categories and customers }
+  /api/v1/admin/coupons/bulk-targets:
+    patch:
+      summary: "Bulk assign, append, or clear category and customer targets on selected coupons (Permission: coupons.manage)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '200': { description: Updated count, IDs, and hydrated coupons }
+  /api/v1/admin/orders:
+    get:
+      summary: "List orders (Permission: orders.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Paginated orders }
+  /api/v1/admin/orders/export.csv:
+    get:
+      summary: "Download filtered UTF-8 BOM CSV export of orders list (Permission: orders.view)"
+      security: [{ StaffCookieAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: q
+          schema: { type: string }
+      responses:
+        '200': { description: CSV file }
+  /api/v1/admin/orders/export.xlsx:
+    get:
+      summary: "Download filtered multi-sheet RTL Excel (XLSX) workbook of orders, invoice items, and financial summary (Permission: orders.view)"
+      security: [{ StaffCookieAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: q
+          schema: { type: string }
+      responses:
+        '200': { description: Excel XLSX file }
+  /api/v1/admin/orders/{id}/payments/manual:
+    post:
+      summary: "Record manual payment confirmation (Permission: payments.manage)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Paid }
+  /api/v1/admin/orders/{id}/refund:
+    post:
+      summary: "Record manual partial/full refund (Permission: orders.refund)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Refunded }
+  /api/v1/admin/orders/proforma/bulk-details:
+    post:
+      summary: "Fetch hydrated order details for up to 50 selected orders for bulk proforma printing (Permission: orders.view)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '200': { description: List of hydrated order details }
+  /api/v1/admin/orders/proforma/bulk-send:
+    post:
+      summary: "Issue and log official proforma invoices in bulk for up to 50 selected orders (Permission: orders.update)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      responses:
+        '201': { description: Bulk proforma invoices issued and logged }
+  /api/v1/admin/orders/{id}/proforma/send:
+    post:
+      summary: "Issue and log an official proforma invoice with optional digital stamp and signature for the customer (Permission: orders.update)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '201': { description: Proforma invoice issued and logged }
+  /api/v1/admin/orders/{id}/returns:
+    post:
+      summary: "Create an item-level product return request with optional immediate refund and inventory restock (Permission: orders.update; orders.refund if process_refund_now is true)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '201': { description: Return request created }
+        '422': { description: Validation error or over-return quantity }
+  /api/v1/admin/orders/{id}/returns/{returnId}:
+    patch:
+      summary: "Approve, reject, or refund a product return request with atomic inventory restocking (Permission: orders.update; orders.refund when transitioning to refunded)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: returnId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Return request updated }
+        '409': { description: Invalid return status transition }
+  /api/v1/admin/orders/{id}/gift-cards:
+    post:
+      summary: "Issue and save a printable gift card and custom customer note for an order (Permission: orders.update)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '201': { description: Gift card issued }
+        '422': { description: Validation error }
+  /api/v1/admin/orders/{id}/gift-cards/{cardId}:
+    delete:
+      summary: "Delete a saved gift card attached to an order (Permission: orders.update)"
+      security: [{ StaffCookieAuth: [], CsrfHeader: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: cardId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Gift card deleted }
+  /api/v1/admin/reports/dashboard:
+    get:
+      summary: "Dashboard KPIs, conversion funnel, and recent activity (Permission: dashboard.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: KPIs and conversion funnel }
+  /api/v1/admin/reports/sales:
+    get:
+      summary: "Jalali-aware sales timeseries, conversion funnel, & top reports (Permission: reports.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Report with conversion funnel }
+  /api/v1/admin/reports/export.csv:
+    get:
+      summary: "Download UTF-8 BOM CSV export of orders (Permission: reports.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: CSV file }
+  /api/v1/admin/audit-logs:
+    get:
+      summary: "View immutable audit log (Permission: audit.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Paginated audit events }
+  /api/v1/admin/audit-logs/live-snapshot:
+    get:
+      summary: "Snapshot of buffered live system and security logs (Permission: audit.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: Buffered live system log entries }
+  /api/v1/admin/audit-logs/stream:
+    get:
+      summary: "Server-Sent Events (SSE) stream for live system, HTTP, and audit events (Permission: audit.view)"
+      security: [{ StaffCookieAuth: [] }]
+      responses:
+        '200': { description: SSE stream (text/event-stream) }
+  /api/v1/store/analytics/funnel-event:
+    post:
+      summary: Record storefront product view or checkout started conversion funnel event
+      responses:
+        '201': { description: Funnel event recorded }
+  /api/v1/store/settings:
+    get:
+      summary: Public store settings (currency display, name, SEO)
+      responses:
+        '200': { description: Public settings }
+  /api/v1/store/products:
+    get:
+      summary: List published storefront products
+      responses:
+        '200': { description: Paginated products }
+  /api/v1/store/products/{slug}:
+    get:
+      summary: Get single published product by slug
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Product detail }
+  /api/v1/store/blog/posts:
+    get:
+      summary: List published blog posts (sanitized HTML)
+      responses:
+        '200': { description: Paginated posts }
+  /api/v1/store/blog/posts/{slug}:
+    get:
+      summary: Get published blog post + approved comments
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Post & comments }
+  /api/v1/store/blog/posts/{slug}/comments:
+    post:
+      summary: Submit public comment (honeypot + rate limit)
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema: { type: string }
+      responses:
+        '201': { description: Comment queued or approved }
+  /api/v1/store/auth/register:
+    post:
+      summary: Register storefront customer
+      responses:
+        '201': { description: Token pair + customer profile }
+  /api/v1/store/auth/login:
+    post:
+      summary: Customer login (returns short-lived access_token + rotating refresh_token)
+      responses:
+        '200': { description: Token pair }
+  /api/v1/store/auth/refresh:
+    post:
+      summary: Rotate customer refresh token (with reuse detection)
+      responses:
+        '200': { description: New token pair }
+  /api/v1/store/cart:
+    get:
+      summary: Get guest or customer cart (pass X-Cart-Token or Bearer token)
+      responses:
+        '200': { description: Cart summary }
+  /api/v1/store/cart/items:
+    post:
+      summary: Add product/variation to cart (revalidates stock)
+      responses:
+        '201': { description: Updated cart }
+  /api/v1/store/checkout:
+    post:
+      summary: Place order for authenticated customer (requires Idempotency-Key header)
+      security: [{ CustomerBearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string }
+      responses:
+        '201': { description: Order created and stock reserved }
+        '409': { description: Insufficient stock }
+  /api/v1/store/orders:
+    get:
+      summary: List authenticated customer orders
+      security: [{ CustomerBearerAuth: [] }]
+      responses:
+        '200': { description: Customer orders }

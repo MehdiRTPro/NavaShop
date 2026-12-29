@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>نواشاپ | پنل مدیریت فروشگاه هدلس و وبلاگ</title>
+    <meta name="description" content="پلتفرم هدلس مدیریت فروشگاه اینترنتی و وبلاگ فارسی با تقویم جلالی، کنترل دسترسی مبتنی بر نقش و API مستندسازی‌شده." />
+    <meta property="og:title" content="نواشاپ | پنل مدیریت فروشگاه هدلس و وبلاگ" />
+    <meta property="og:description" content="پلتفرم هدلس مدیریت فروشگاه اینترنتی و وبلاگ فارسی با تقویم جلالی، کنترل دسترسی مبتنی بر نقش و API مستندسازی‌شده." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('novashop_theme');
+          var d = t === 'dark' || ((!t || t === 'system') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (d) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.style.colorScheme = 'dark';
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

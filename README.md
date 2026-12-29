@@ -1,11 +1,62 @@
-<div align="center">
+# پلتفرم مدیریت فروشگاه هدلس و وبلاگ (نواشاپ)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+یک سامانه مدیریت فروشگاه هدلس (مشابه WooCommerce) و وبلاگ با ویرایشگر متمرکز فارسی (مشابه ویرگول)، همراه با پنل مدیریت تماماً فارسی (RTL) و تقویم جلالی (شمسی).
 
-  <h1>Built with AI Studio</h2>
+## یادداشت مهم محیط اجرا (Go در برابر Node.js)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+در محیط کانتینر فعلی ابزارهای `go`، `docker`، `golangci-lint`، `staticcheck` و `sqlite3` CLI نصب **نیستند** و سرور پیش‌نمایش پلتفرم روی پورت `3000` با Node.js (`v22.24.0`) اجرا می‌شود. به همین دلیل، کل بک‌اند واقعی و تست‌پذیر با همان معماری ماژولار، لایه‌بندی تمیز (Handler → Service → Repository)، پایگاه‌داده SQLite واقعی (`node:sqlite` با حالت WAL و `FOREIGN KEYS = ON`)، مایگریشن‌های SQL نسخه‌بندی‌شده (`/migrations`) و مشخصات OpenAPI 3.0.3 (`/openapi/openapi.yaml`) در **TypeScript + Express + Node.js** پیاده‌سازی شده است تا قابل اجرا، دیباگ و تست واقعی باشد.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## ویژگی‌های کلیدی
 
-</div>
+- **راه‌اندازی نخستین (First-Run Setup)**: بدون رمز عبور پیش‌فرض. در اولین اجرا باید از مسیر `/setup` یا دستور `npm run cli setup:owner` حساب مالک ایجاد شود. پس از تکمیل، مسیر `/api/v1/setup/install` برای همیشه قفل می‌شود (`410 Gone`).
+- **احراز هویت دوگانه و امن**:
+  - **کارکنان (Admin)**: کوکی `HttpOnly` و `SameSite=Lax`، حفاظت CSRF، محدودیت نرخ ورود و قفل موقت، زمان انقضای بیکاری و مطلق.
+  - **مشتریان (Storefront API)**: توکن کوتاه‌مدت + Refresh Token چرخشی و قابل ابطال (ذخیره به صورت هش SHA-256).
+- **کنترل دسترسی دقیق (RBAC)**: ۹ نقش پیش‌فرض (مالک، مدیر کل، مدیر فروشگاه، مدیر محصولات، مدیر سفارش‌ها، نویسنده وبلاگ، سردبیر وبلاگ، پشتیبانی مشتریان، تحلیلگر فقط‌خواندنی)، نقش‌های سفارشی، ماتریس دسترسی، جلوگیری از ارتقای امتیاز یا حذف آخرین مالک فعال.
+- **وبلاگ با ویرایشگر ویرگولی**: Tiptap راست‌به‌چپ بدون حواس‌پرتی، نوار ابزار شناور روی متن انتخابی، دکمه `+` برای افزودن تصویر/کد/نقل‌قول/جداکننده، ذخیره خودکار پیش‌نویس، پیش‌نمایش، تاریخچه نسخه‌ها با قابلیت بازیابی، زمان‌بندی جلالی با Job پس‌زمینه، و پاکسازی HTML در سرور.
+- **فروشگاه کامل**: محصولات ساده و متغیر، تولید خودکار تنوع‌ها، قیمت‌گذاری ریال صحیح (`*_rial`) با تبدیل نمایشی به تومان (`÷ ۱۰`)، پنجره تاریخ فروش ویژه، انبارداری اتمیک و دفتر گردش کالا، سبد خرید سرور و ادغام سبد مهمان، ثبت سفارش با `Idempotency-Key`، ماشین وضعیت سفارش، پرداخت دستی و بازپرداخت جزئی/کامل، فاکتور چاپی، کدهای تخفیف، مناطق ارسال، کلاس‌های مالیاتی و گزارش‌های فروش شمسی + خروجی CSV با BOM.
+
+## اجرای پروژه
+
+```bash
+# نصب وابستگی‌ها
+npm install
+
+# اجرای مایگریشن‌ها (در استارت خودکار سرور نیز اجرا می‌شوند)
+npm run cli migrate:up
+
+# بارگذاری داده‌های نمونه کاتالوگ و وبلاگ (بدون ایجاد کاربر ادمین پیش‌فرض)
+npm run cli seed
+
+# ساخت حساب مالک اولیه از خط فرمان (اختیاری؛ جایگزین صفحه /setup)
+npm run cli setup:owner
+
+# اجرای سرور توسعه (پورت 3000 - بک‌اند API + پنل مدیریت Vite)
+npm run dev
+```
+
+## دستورات CLI
+
+- `npm run cli migrate:up` — اجرای مایگریشن‌های SQL جدید
+- `npm run cli migrate:down` — بازگردانی آخرین مایگریشن
+- `npm run cli seed` — درج کالاها، دسته‌بندی‌ها، مناطق ارسال و مقالات نمونه
+- `npm run cli db:backup` — پشتیبان‌گیری اتمیک SQLite با `VACUUM INTO` در `storage/backups/`
+- `npm run cli setup:owner` — ایجاد تعاملی اولین مالک (اگر نصب نشده باشد)
+- `npm run cli user:reset-password <email>` — تغییر رمز عبور کارمند از خط فرمان
+
+## مستندات فنی و API
+
+- رابط Swagger UI (در محیط توسعه): `http://localhost:3000/api/docs`
+- مشخصات OpenAPI: [`/openapi/openapi.yaml`](./openapi/openapi.yaml)
+- [`/docs/architecture.md`](./docs/architecture.md) — معماری ماژول‌ها، لایه‌بندی و هم‌زمانی SQLite
+- [`/docs/security-and-auth.md`](./docs/security-and-auth.md) — امنیت نشست‌ها، RBAC و راهنمای ذخیره توکن در فروشگاه مستقل
+- [`/docs/database-and-operations.md`](./docs/database-and-operations.md) — پایگاه‌داده، پول (ریال/تومان)، زمان جلالی، پرداخت و ردیابی خطاها
+- [`/docs/storefront-api-guide.md`](./docs/storefront-api-guide.md) — راهنمای توسعه‌دهنده فروشگاه برای اتصال به REST API
+
+## تست‌ها
+
+```bash
+npm run lint
+npm test
+npm run build
+```

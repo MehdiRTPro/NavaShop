@@ -1,0 +1,6 @@
+{
+  "name": "نواشاپ | پنل مدیریت فروشگاه هدلس و وبلاگ",
+  "description": "پلتفرم هدلس مدیریت فروشگاه اینترنتی و وبلاگ فارسی با تقویم جلالی، کنترل دسترسی مبتنی بر نقش و API مستندسازی‌شده.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
