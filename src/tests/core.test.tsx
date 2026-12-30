@@ -36,6 +36,9 @@ import { DashboardPage } from '../features/dashboard/DashboardPage';
 import { ReportsPage } from '../features/reports/ReportsPage';
 import { OrdersPage } from '../features/orders/OrdersPage';
 import { ArticlePreviewModal } from '../features/blog/ArticlePreviewModal';
+import { BlogTaxonomiesPage } from '../features/blog/BlogTaxonomiesPage';
+import { CategoriesPage } from '../features/categories/CategoriesPage';
+import { InventoryPage } from '../features/inventory/InventoryPage';
 import { AuditPage } from '../features/audit/AuditPage';
 import { LiveNotificationsProvider, NotificationHeaderControls } from '../components/ui/LiveNotifications';
 import {
@@ -640,9 +643,13 @@ describe('Order Invoice Print & PDF Export', () => {
     expect(screen.getByText('تایید پرداخت دستی')).toBeTruthy();
     expect(screen.queryByText('صدور پیش‌فاکتور رسمی')).toBeNull();
 
-    // Cancelled order shows exceptional callout banner
+    // Cancelled notice lives solely in OrderDetailPage's top banner (no duplicate in timeline)
     rerender(<OrderStatusTimeline order={{ ...timelineOrder, status: 'cancelled' }} persianDigits={true} />);
-    expect(screen.getByText('این سفارش لغو شده است.')).toBeTruthy();
+    expect(screen.queryByText('این سفارش لغو شده است.')).toBeNull();
+
+    // Refunded order still shows its exceptional callout banner inside timeline
+    rerender(<OrderStatusTimeline order={{ ...timelineOrder, status: 'refunded' }} persianDigits={true} />);
+    expect(screen.getByText('مبلغ این سفارش بازپرداخت شده است.')).toBeTruthy();
   });
 
   it('opens ReturnRequestModal from OrderDetailPage, submits return request, and renders return management card', async () => {
@@ -1024,6 +1031,130 @@ describe('Order Invoice Print & PDF Export', () => {
       window.print = origPrint;
       window.requestAnimationFrame = origRaf;
     }
+  });
+
+  it('links customer names to customer detail pages on OrdersPage when permitted', async () => {
+    mockAuthAndOrderApi();
+    vi.spyOn(apiModule, 'apiFetch').mockImplementation(async (url) => {
+      if (String(url).startsWith('/api/v1/admin/orders?')) {
+        return {
+          data: [
+            {
+              id: 'ord_1',
+              order_number: 'NV-1404-1001',
+              customer_id: 'cust_42',
+              customer_name: 'سارا محمدی',
+              customer_email: 'sara@example.ir',
+              status: 'cancelled',
+              total_rial: 15_215_000,
+              items_count: 1,
+              created_at: '2026-04-10T10:00:00.000Z',
+            },
+          ],
+          meta: { page: 1, limit: 15, total: 1, total_pages: 1 },
+        } as never;
+      }
+      throw new Error(`Unexpected apiFetch: ${url}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ToastProvider>
+            <OrdersPage />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const customerLink = await screen.findByRole('link', { name: 'سارا محمدی' });
+    expect(customerLink.getAttribute('href')).toBe('/customers/cust_42');
+    unmount();
+
+    // Without customers.view permission, customer name renders as plain text
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      loading: false,
+      installed: true,
+      user: {
+        id: 'usr_2',
+        full_name: 'اپراتور سفارش',
+        email: 'ops@novashop.ir',
+        roles: ['orders'],
+        permissions: ['orders.view'],
+      },
+      settings: {
+        store_name: 'فروشگاه نواشاپ',
+        currency_display: 'toman',
+        persian_digits: true,
+        timezone: 'Asia/Tehran',
+        allow_guest_comments: true,
+        prices_include_tax: true,
+        seo_title: 'فروشگاه نواشاپ',
+        seo_description: '',
+      },
+      hasPermission: (p) => p === 'orders.view',
+      hasAnyPermission: () => true,
+      refreshSession: async () => undefined,
+      setSessionFromLogin: () => undefined,
+      logout: async () => undefined,
+    });
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc2}>
+        <MemoryRouter>
+          <ToastProvider>
+            <OrdersPage />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('سارا محمدی')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'سارا محمدی' })).toBeNull();
+  });
+
+  it('displays prominent top cancelled alert banner with note and date on OrderDetailPage', async () => {
+    mockAuthAndOrderApi();
+    const cancelledOrder: OrderDetail = {
+      ...sampleOrder,
+      status: 'cancelled',
+      events: [
+        ...sampleOrder.events,
+        {
+          id: 'ev_cancel_1',
+          event_type: 'status_changed',
+          from_status: 'pending_payment',
+          to_status: 'cancelled',
+          note: 'درخواست لغو توسط مشتری',
+          created_at: '2026-04-12T08:30:00.000Z',
+        },
+      ],
+    };
+    vi.spyOn(apiModule, 'apiFetch').mockImplementation(async (url) => {
+      if (url === '/api/v1/admin/orders/ord_1') {
+        return { data: cancelledOrder } as never;
+      }
+      throw new Error(`Unexpected apiFetch: ${url}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/orders/ord_1']}>
+          <ToastProvider>
+            <Routes>
+              <Route path="/orders/:id" element={<OrderDetailPage />} />
+            </Routes>
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const alertBanner = await screen.findByRole('alert');
+    expect(alertBanner.textContent).toContain('این سفارش لغو شده است');
+    expect(alertBanner.textContent).toContain('درخواست لغو توسط مشتری');
+    expect(alertBanner.textContent).toContain('تاریخ لغو:');
   });
 
   it('downloads orders list CSV with active status and search filters from OrdersPage', async () => {
@@ -2948,6 +3079,364 @@ describe('Real-time Audio & Visual Corner Notifications', () => {
       globalThis.EventSource = origEventSource;
       audio.restore();
     }
+  });
+});
+
+describe('Editing Blog Taxonomies & Store Categories', () => {
+  function mockManagerAuth() {
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      loading: false,
+      installed: true,
+      user: {
+        id: 'usr_1',
+        full_name: 'مدیر فروشگاه',
+        email: 'admin@novashop.ir',
+        roles: ['owner'],
+        permissions: ['blog.view', 'blog.taxonomy_manage', 'products.view', 'categories.manage'],
+      },
+      settings: {
+        store_name: 'فروشگاه نواشاپ',
+        currency_display: 'toman',
+        persian_digits: true,
+        timezone: 'Asia/Tehran',
+        allow_guest_comments: true,
+        prices_include_tax: true,
+        seo_title: 'فروشگاه نواشاپ',
+        seo_description: '',
+      },
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+      refreshSession: async () => undefined,
+      setSessionFromLogin: () => undefined,
+      logout: async () => undefined,
+    });
+  }
+
+  it('edits blog category and blog tag via modals on BlogTaxonomiesPage', async () => {
+    mockManagerAuth();
+    let cats = [{ id: 'bcat_1', name: 'راهنمای خرید', slug: 'buying-guide', description: 'توضیح قبلی' }];
+    let tags = [{ id: 'btag_1', name: 'سرامیک', slug: 'ceramic' }];
+
+    const fetchSpy = vi.spyOn(apiModule, 'apiFetch').mockImplementation(async (url, init) => {
+      if (url === '/api/v1/admin/blog/categories' && !init?.method) {
+        return { data: cats } as never;
+      }
+      if (url === '/api/v1/admin/blog/tags' && !init?.method) {
+        return { data: tags } as never;
+      }
+      if (url === '/api/v1/admin/blog/categories/bcat_1' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        cats = [{ id: 'bcat_1', name: body.name, slug: body.slug, description: body.description }];
+        return { data: cats[0] } as never;
+      }
+      if (url === '/api/v1/admin/blog/tags/btag_1' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        tags = [{ id: 'btag_1', name: body.name, slug: body.slug }];
+        return { data: tags[0] } as never;
+      }
+      throw new Error(`Unexpected apiFetch: ${url}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <ToastProvider>
+            <BlogTaxonomiesPage />
+          </ToastProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    // Edit blog category
+    fireEvent.click(await screen.findByRole('button', { name: 'ویرایش دسته‌بندی راهنمای خرید' }));
+    expect(await screen.findByText('ویرایش دسته‌بندی وبلاگ')).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue('راهنمای خرید'), { target: { value: 'راهنمای تخصصی' } });
+    fireEvent.change(screen.getByDisplayValue('buying-guide'), { target: { value: 'pro-guide' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ذخیره تغییرات' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/admin/blog/categories/bcat_1',
+        expect.objectContaining({ method: 'PUT' }),
+      );
+    });
+    expect(await screen.findByText('راهنمای تخصصی')).toBeTruthy();
+
+    // Edit blog tag
+    fireEvent.click(screen.getByRole('button', { name: 'ویرایش برچسب سرامیک' }));
+    expect(await screen.findByText('ویرایش برچسب وبلاگ')).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue('سرامیک'), { target: { value: 'سفال' } });
+    fireEvent.change(screen.getByDisplayValue('ceramic'), { target: { value: 'pottery' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ذخیره تغییرات' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/admin/blog/tags/btag_1',
+        expect.objectContaining({ method: 'PUT' }),
+      );
+    });
+    expect(await screen.findByText(/#سفال/)).toBeTruthy();
+  });
+
+  it('edits store category on CategoriesPage and prevents choosing self or descendants as parent', async () => {
+    mockManagerAuth();
+    let cats = [
+      {
+        id: 'cat_parent',
+        name: 'ظروف',
+        slug: 'dishes',
+        parent_id: null,
+        description: 'دسته اصلی',
+        image_media_id: null,
+        image_url: null,
+        sort_order: 1,
+      },
+      {
+        id: 'cat_child',
+        name: 'لیوان‌ها',
+        slug: 'mugs',
+        parent_id: 'cat_parent',
+        description: '',
+        image_media_id: null,
+        image_url: null,
+        sort_order: 2,
+      },
+      {
+        id: 'cat_other',
+        name: 'دکوراسیون',
+        slug: 'decor',
+        parent_id: null,
+        description: '',
+        image_media_id: null,
+        image_url: null,
+        sort_order: 3,
+      },
+    ];
+
+    const fetchSpy = vi.spyOn(apiModule, 'apiFetch').mockImplementation(async (url, init) => {
+      if (url === '/api/v1/admin/categories' && !init?.method) {
+        return { data: cats } as never;
+      }
+      if (url === '/api/v1/admin/categories/cat_parent' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        cats = cats.map((c) => (c.id === 'cat_parent' ? { ...c, ...body } : c));
+        return { data: cats[0] } as never;
+      }
+      throw new Error(`Unexpected apiFetch: ${url}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <ToastProvider>
+            <CategoriesPage />
+          </ToastProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'ویرایش دسته‌بندی ظروف' }));
+    expect(await screen.findByText('ویرایش دسته‌بندی فروشگاه')).toBeTruthy();
+
+    // Parent dropdown in edit modal must only allow 'دکوراسیون', not self ('ظروف') or child ('لیوان‌ها')
+    const selects = screen.getAllByRole('combobox');
+    const modalSelect = selects[selects.length - 1];
+    const optionLabels = Array.from(modalSelect.querySelectorAll('option')).map((o) => o.textContent);
+    expect(optionLabels).toContain('دکوراسیون');
+    expect(optionLabels).not.toContain('ظروف');
+    expect(optionLabels).not.toContain('لیوان‌ها');
+
+    fireEvent.change(screen.getByDisplayValue('ظروف'), { target: { value: 'ظروف دست‌ساز' } });
+    fireEvent.change(screen.getByDisplayValue('dishes'), { target: { value: 'handmade-dishes' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ذخیره تغییرات' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/admin/categories/cat_parent',
+        expect.objectContaining({ method: 'PUT' }),
+      );
+    });
+    expect((await screen.findAllByText('ظروف دست‌ساز')).length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('InventoryPage Redesign & Ledger Filtering', () => {
+  it('renders KPI quick-filters, searches/filters stock items, jumps to filtered ledger, and submits preset stock adjustment', async () => {
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      user: { id: 'u_owner', name: 'مدیر', email: 'owner@example.com', role: 'owner' },
+      permissions: ['inventory.view', 'inventory.adjust', 'products.view'],
+      settings: {
+        store_name: 'فروشگاه تست',
+        store_tagline: '',
+        currency_display: 'toman',
+        persian_digits: true,
+        free_shipping_threshold_rial: 0,
+        flat_shipping_rial: 0,
+        low_stock_threshold_default: 5,
+      },
+      loading: false,
+      hasPermission: (p: string) => ['inventory.view', 'inventory.adjust', 'products.view'].includes(p),
+      refreshAuth: async () => {},
+      logout: async () => {},
+    } as never);
+
+    const stockItems = [
+      {
+        product_id: 'prod_1',
+        variation_id: null,
+        name: 'گلدانی سفالی',
+        sku: 'VASE-01',
+        manage_stock: 1,
+        stock_qty: 18,
+        low_stock_threshold: 5,
+      },
+      {
+        product_id: 'prod_2',
+        variation_id: 'var_2',
+        name: 'لیوان سرامیکی',
+        sku: 'MUG-BLUE',
+        attributes_json: JSON.stringify({ color: 'آبی لاجوردی' }),
+        manage_stock: 1,
+        stock_qty: 3,
+        low_stock_threshold: 5,
+      },
+      {
+        product_id: 'prod_3',
+        variation_id: null,
+        name: 'بشقاب لعابی',
+        sku: 'PLATE-00',
+        manage_stock: 1,
+        stock_qty: 0,
+        low_stock_threshold: 4,
+      },
+    ];
+
+    const movementCalls: string[] = [];
+    const fetchSpy = vi.spyOn(apiModule, 'apiFetch').mockImplementation(async (url, init) => {
+      if (url === '/api/v1/admin/inventory?low_stock=false' && !init?.method) {
+        return { data: stockItems } as never;
+      }
+      if (url.startsWith('/api/v1/admin/inventory/movements?')) {
+        movementCalls.push(url);
+        const rows = url.includes('direction=in')
+          ? [
+              {
+                id: 'mov_1',
+                product_id: 'prod_2',
+                product_name: 'لیوان سرامیکی',
+                variation_sku: 'MUG-BLUE',
+                delta: 5,
+                before_qty: 1,
+                after_qty: 6,
+                reason: 'ورود موجودی جدید',
+                actor_type: 'staff',
+                created_at: '2026-01-10T10:00:00.000Z',
+              },
+            ]
+          : [
+              {
+                id: 'mov_1',
+                product_id: 'prod_2',
+                product_name: 'لیوان سرامیکی',
+                variation_sku: 'MUG-BLUE',
+                delta: 5,
+                before_qty: 1,
+                after_qty: 6,
+                reason: 'ورود موجودی جدید',
+                actor_type: 'staff',
+                created_at: '2026-01-10T10:00:00.000Z',
+              },
+              {
+                id: 'mov_2',
+                product_id: 'prod_2',
+                product_name: 'لیوان سرامیکی',
+                variation_sku: 'MUG-BLUE',
+                delta: -3,
+                before_qty: 6,
+                after_qty: 3,
+                reason: 'رزرو برای سفارش',
+                actor_type: 'customer',
+                created_at: '2026-01-11T10:00:00.000Z',
+              },
+            ];
+        return {
+          data: rows,
+          meta: { page: 1, limit: 15, total: rows.length, total_pages: 1 },
+        } as never;
+      }
+      if (url === '/api/v1/admin/inventory/adjust' && init?.method === 'POST') {
+        return { data: { id: 'inv_new' } } as never;
+      }
+      throw new Error(`Unexpected apiFetch: ${url}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}>
+          <ThemeProvider>
+            <ToastProvider>
+              <InventoryPage />
+            </ToastProvider>
+          </ThemeProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    // Wait for stock table
+    expect(await screen.findByText('گلدانی سفالی')).toBeTruthy();
+    expect(screen.getByText('آبی لاجوردی')).toBeTruthy();
+    expect(screen.getByText('بشقاب لعابی')).toBeTruthy();
+    expect(screen.getByText(/مجموع واحدها:/)).toBeTruthy();
+
+    // Filter by search (SKU)
+    const searchInput = screen.getByLabelText('جستجو در موجودی انبار');
+    fireEvent.change(searchInput, { target: { value: 'MUG-BLUE' } });
+    expect(screen.queryByText('گلدانی سفالی')).toBeNull();
+    expect(screen.getByText('لیوان سرامیکی')).toBeTruthy();
+    fireEvent.change(searchInput, { target: { value: '' } });
+
+    // Filter via KPI card: کم‌موجودی (هشدار)
+    fireEvent.click(screen.getByRole('button', { name: /کم‌موجودی \(هشدار\)/ }));
+    expect(screen.getByText('لیوان سرامیکی')).toBeTruthy();
+    expect(screen.queryByText('گلدانی سفالی')).toBeNull();
+    expect(screen.queryByText('بشقاب لعابی')).toBeNull();
+
+    // Open adjust modal, pick preset +5, check live preview (3 -> 8), pick quick reason, submit
+    fireEvent.click(screen.getByRole('button', { name: 'تعدیل موجودی لیوان سرامیکی' }));
+    expect(await screen.findByText(/تعدیل موجودی: لیوان سرامیکی/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '+۵' }));
+    expect(screen.getByText('۸ عدد')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'شمارش انبارگردانی' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت تغییر موجودی' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/admin/inventory/adjust',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            product_id: 'prod_2',
+            variation_id: 'var_2',
+            delta: 5,
+            reason: 'شمارش انبارگردانی',
+          }),
+        }),
+      );
+    });
+
+    // Jump directly to ledger filtered by this product
+    fireEvent.click(screen.getByRole('button', { name: 'گردش کالا لیوان سرامیکی' }));
+    expect(await screen.findByText('فیلتر کالا: لیوان سرامیکی')).toBeTruthy();
+    expect(movementCalls.some((u) => u.includes('product_id=prod_2'))).toBe(true);
+
+    // Filter ledger direction to 'in'
+    fireEvent.click(screen.getByRole('button', { name: 'ورود (+)' }));
+    await waitFor(() => {
+      expect(movementCalls.some((u) => u.includes('product_id=prod_2') && u.includes('direction=in'))).toBe(true);
+    });
   });
 });
 

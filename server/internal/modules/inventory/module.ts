@@ -90,10 +90,36 @@ export class InventoryRepository {
     this.db.run('UPDATE product_variations SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ?', qty, nowIso, variationId);
   }
 
-  listMovements(productId: string | undefined, pg: PaginationParams) {
-    const where = productId ? 'm.product_id = ?' : '1=1';
-    const params = productId ? [productId] : [];
-    const total = this.db.get<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM inventory_movements m WHERE ${where}`, ...params)?.cnt ?? 0;
+  listMovements(
+    filters: { productId?: string; search?: string; direction?: 'in' | 'out' },
+    pg: PaginationParams,
+  ) {
+    const whereParts: string[] = ['1=1'];
+    const params: (string | number)[] = [];
+    if (filters.productId) {
+      whereParts.push('m.product_id = ?');
+      params.push(filters.productId);
+    }
+    if (filters.direction === 'in') {
+      whereParts.push('m.delta > 0');
+    } else if (filters.direction === 'out') {
+      whereParts.push('m.delta < 0');
+    }
+    if (filters.search) {
+      whereParts.push('(p.name LIKE ? OR COALESCE(p.sku, \'\') LIKE ? OR COALESCE(v.sku, \'\') LIKE ? OR m.reason LIKE ?)');
+      const pat = `%${filters.search}%`;
+      params.push(pat, pat, pat, pat);
+    }
+    const where = whereParts.join(' AND ');
+    const total =
+      this.db.get<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt
+         FROM inventory_movements m
+         JOIN products p ON p.id = m.product_id
+         LEFT JOIN product_variations v ON v.id = m.variation_id
+         WHERE ${where}`,
+        ...params,
+      )?.cnt ?? 0;
     const rows = this.db.all<InventoryMovementRow & { product_name: string; variation_sku: string | null }>(
       `SELECT m.*, p.name AS product_name, v.sku AS variation_sku
        FROM inventory_movements m
@@ -102,7 +128,9 @@ export class InventoryRepository {
        WHERE ${where}
        ORDER BY m.created_at DESC
        LIMIT ? OFFSET ?`,
-      ...params, pg.limit, pg.offset,
+      ...params,
+      pg.limit,
+      pg.offset,
     );
     return { rows, total };
   }
@@ -362,8 +390,18 @@ export class InventoryService {
     });
   }
 
-  listMovements(productId: string | undefined, pg: PaginationParams) {
-    return this.repo.listMovements(productId, pg);
+  listMovements(
+    filters: { productId?: string; search?: string; direction?: 'in' | 'out' },
+    pg: PaginationParams,
+  ) {
+    return this.repo.listMovements(
+      {
+        productId: filters.productId,
+        direction: filters.direction,
+        search: filters.search ? normalizePersianText(filters.search) : undefined,
+      },
+      pg,
+    );
   }
 
   listStockSummary(onlyLowStock: boolean) {
@@ -384,8 +422,13 @@ export class InventoryHandler {
 
   movements = (req: Request, res: Response): void => {
     const pg = parsePagination(req, { created_at: 'created_at' }, 'created_at', 30, 100);
-    const productId = typeof req.query.product_id === 'string' ? req.query.product_id : undefined;
-    const { rows, total } = this.service.listMovements(productId, pg);
+    const productId = typeof req.query.product_id === 'string' && req.query.product_id.trim()
+      ? req.query.product_id.trim()
+      : undefined;
+    const search = typeof req.query.q === 'string' && req.query.q.trim() ? req.query.q.trim() : undefined;
+    const rawDir = typeof req.query.direction === 'string' ? req.query.direction : '';
+    const direction = rawDir === 'in' || rawDir === 'out' ? rawDir : undefined;
+    const { rows, total } = this.service.listMovements({ productId, search, direction }, pg);
     res.json(buildPaginatedResponse(rows, total, pg.page, pg.limit, '/api/v1/admin/inventory/movements'));
   };
 

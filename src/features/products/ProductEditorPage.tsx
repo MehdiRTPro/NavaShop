@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Image as ImageIcon, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowRight, Check, Image as ImageIcon, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useAuth } from '../../app/auth-context';
 import { apiFetch } from '../../lib/api';
-import { displayAmountToRial, formatMoneyRial, rialToDisplayAmount } from '../../lib/money';
+import { displayAmountToRial, formatMoneyRial, formatNumber, rialToDisplayAmount } from '../../lib/money';
 import { JalaliDatePicker } from '../../components/ui/JalaliDatePicker';
 import { MediaPickerModal, type MediaAsset } from '../../components/ui/MediaPickerModal';
 import { PageLoadingState } from '../../components/ui/loading';
@@ -87,6 +87,40 @@ interface GlobalAttribute {
   id: string;
   name: string;
   terms: { id: string; name: string }[];
+}
+
+const COLOR_SWATCH_MAP: Record<string, string> = {
+  مشکی: 'bg-slate-900 border-slate-700',
+  سیاه: 'bg-slate-900 border-slate-700',
+  سفید: 'bg-white border-slate-300',
+  قرمز: 'bg-red-500 border-red-600',
+  آبی: 'bg-blue-500 border-blue-600',
+  سرمه‌ای: 'bg-indigo-900 border-indigo-950',
+  سبز: 'bg-emerald-500 border-emerald-600',
+  زرد: 'bg-amber-400 border-amber-500',
+  نارنجی: 'bg-orange-500 border-orange-600',
+  بنفش: 'bg-purple-500 border-purple-600',
+  صورتی: 'bg-pink-400 border-pink-500',
+  طوسی: 'bg-slate-400 border-slate-500',
+  خاکستری: 'bg-slate-500 border-slate-600',
+  قهوه‌ای: 'bg-amber-800 border-amber-900',
+  کرم: 'bg-amber-100 border-amber-300',
+  طلایی: 'bg-yellow-500 border-yellow-600',
+  نقره‌ای: 'bg-slate-300 border-slate-400',
+  بژ: 'bg-stone-200 border-stone-400',
+  فیروزه‌ای: 'bg-teal-500 border-teal-600',
+  black: 'bg-slate-900 border-slate-700',
+  white: 'bg-white border-slate-300',
+  red: 'bg-red-500 border-red-600',
+  blue: 'bg-blue-500 border-blue-600',
+  green: 'bg-emerald-500 border-emerald-600',
+  gray: 'bg-slate-400 border-slate-500',
+  grey: 'bg-slate-400 border-slate-500',
+};
+
+function getColorSwatchClass(termName: string): string | null {
+  const normalized = termName.trim().toLowerCase();
+  return COLOR_SWATCH_MAP[termName.trim()] || COLOR_SWATCH_MAP[normalized] || null;
 }
 
 export function ProductEditorPage() {
@@ -438,54 +472,113 @@ export function ProductEditorPage() {
 
               {!isNew && (
                 <>
-                  <div className="p-4 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {(attrsQuery.data?.data || []).map((attr) => (
-                        <div key={attr.id} className="space-y-1.5">
-                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{attr.name}</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {attr.terms.map((term) => {
-                              const current = selectedAttrTerms[attr.name] || [];
-                              const active = current.includes(term.name);
-                              return (
-                                <button
-                                  key={term.id}
-                                  type="button"
-                                  onClick={() =>
-                                    setSelectedAttrTerms((prev) => {
-                                      const arr = prev[attr.name] || [];
-                                      return {
-                                        ...prev,
-                                        [attr.name]: arr.includes(term.name)
-                                          ? arr.filter((x) => x !== term.name)
-                                          : [...arr, term.name],
-                                      };
-                                    })
-                                  }
-                                  className={`px-2.5 py-1 text-xs rounded-md border cursor-pointer transition-colors ${
-                                    active
-                                      ? 'bg-teal-700 dark:bg-teal-600 text-white border-teal-700 dark:border-teal-600'
-                                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500'
-                                  }`}
-                                >
-                                  {term.name}
-                                </button>
-                              );
-                            })}
-                          </div>
+                  {(() => {
+                    const activeGroups = Object.values(selectedAttrTerms).filter((opts) => opts.length > 0);
+                    const totalCombinations =
+                      activeGroups.length > 0 ? activeGroups.reduce((acc, opts) => acc * opts.length, 1) : 0;
+
+                    return (
+                      <div className="p-4 sm:p-5 bg-slate-50/80 dark:bg-slate-800/40 rounded-xl border border-slate-200/90 dark:border-slate-700/80 space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                          {(attrsQuery.data?.data || []).map((attr) => {
+                            const selectedForAttr = selectedAttrTerms[attr.name] || [];
+                            return (
+                              <div
+                                key={attr.id}
+                                className="rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/70 p-3.5 space-y-3 shadow-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                                      {attr.name}
+                                    </p>
+                                    {selectedForAttr.length > 0 && (
+                                      <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/70 border border-teal-200/80 dark:border-teal-800/80 px-1.5 py-0.5 rounded-md tabular-nums">
+                                        {formatNumber(selectedForAttr.length, settings.persian_digits)} انتخاب
+                                      </span>
+                                    )}
+                                  </div>
+                                  {selectedForAttr.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedAttrTerms((prev) => ({
+                                          ...prev,
+                                          [attr.name]: [],
+                                        }))
+                                      }
+                                      className="text-[11px] text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer whitespace-nowrap"
+                                    >
+                                      پاک کردن
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap gap-2">
+                                  {attr.terms.map((term) => {
+                                    const active = selectedForAttr.includes(term.name);
+                                    const swatchClass = getColorSwatchClass(term.name);
+                                    return (
+                                      <button
+                                        key={term.id}
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() =>
+                                          setSelectedAttrTerms((prev) => {
+                                            const arr = prev[attr.name] || [];
+                                            return {
+                                              ...prev,
+                                              [attr.name]: arr.includes(term.name)
+                                                ? arr.filter((x) => x !== term.name)
+                                                : [...arr, term.name],
+                                            };
+                                          })
+                                        }
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-teal-500/30 ${
+                                          active
+                                            ? 'bg-teal-700 dark:bg-teal-600 text-white border-teal-700 dark:border-teal-500 shadow-sm shadow-teal-900/15'
+                                            : 'bg-slate-50/70 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 hover:border-teal-300 dark:hover:border-teal-600 hover:text-slate-900 dark:hover:text-white'
+                                        }`}
+                                      >
+                                        {swatchClass && (
+                                          <span
+                                            aria-hidden="true"
+                                            className={`w-2.5 h-2.5 rounded-full border shrink-0 ${swatchClass} ${
+                                              active ? 'ring-1 ring-white/70' : ''
+                                            }`}
+                                          />
+                                        )}
+                                        <span>{term.name}</span>
+                                        {active && <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      ))}
-                    </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      loading={generateVarsMut.isPending}
-                      onClick={() => generateVarsMut.mutate()}
-                    >
-                      <Sparkles className="w-4 h-4" />
-                      تولید خودکار ترکیب‌های انتخاب‌شده
-                    </Button>
-                  </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={generateVarsMut.isPending}
+                            disabled={totalCombinations === 0}
+                            onClick={() => generateVarsMut.mutate()}
+                          >
+                            <Sparkles className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                            تولید خودکار ترکیب‌های انتخاب‌شده
+                          </Button>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            {totalCombinations > 0
+                              ? `${formatNumber(totalCombinations, settings.persian_digits)} ترکیب آماده تولید`
+                              : 'حداقل یک مقدار از ویژگی‌ها انتخاب کنید'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {variations.length > 0 && (
                     <div className="overflow-x-auto">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Check, CheckCircle2, FileDown, FileText, Gift, Printer, RotateCcw, Stamp, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, FileDown, FileText, Gift, Printer, RotateCcw, Stamp, Trash2, Undo2, X, XCircle } from 'lucide-react';
 import { useAuth } from '../../app/auth-context';
 import { apiFetch } from '../../lib/api';
 import { formatJalaliDateTime } from '../../lib/jalali';
@@ -313,6 +313,12 @@ export function OrderDetailPage() {
   const stMeta = ORDER_STATUS_META[order.status] || { label: order.status, tone: 'neutral' as const };
   const allowedNext = ALLOWED_TRANSITIONS[order.status] || [];
   const remainingRefundableRial = Math.max(0, order.total_rial - order.refunded_rial);
+  const cancelledEvent =
+    order.status === 'cancelled'
+      ? [...order.events]
+          .reverse()
+          .find((ev) => ev.to_status === 'cancelled' || ev.event_type === 'order_cancelled')
+      : null;
 
   return (
     <div className="space-y-6">
@@ -386,6 +392,41 @@ export function OrderDetailPage() {
           )}
         </div>
       </div>
+
+      {/* Prominent Cancelled Order Alert Banner */}
+      {order.status === 'cancelled' && (
+        <div
+          role="alert"
+          className="no-print relative overflow-hidden rounded-xl border-2 border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/60 px-5 py-4 shadow-sm"
+        >
+          <span aria-hidden="true" className="absolute inset-y-0 right-0 w-1.5 bg-red-600 dark:bg-red-500" />
+          <div className="flex flex-wrap items-start gap-3.5 pr-2">
+            <div className="w-10 h-10 rounded-full bg-red-600 dark:bg-red-500 text-white flex items-center justify-center shrink-0">
+              <XCircle className="w-5 h-5" />
+            </div>
+            <div className="flex-1 min-w-0 space-y-1">
+              <h2 className="text-base sm:text-lg font-bold text-red-900 dark:text-red-100">
+                این سفارش لغو شده است
+              </h2>
+              <p className="text-sm text-red-800 dark:text-red-200 leading-relaxed">
+                این سفارش در وضعیت لغوشده قرار دارد و فرآیند پردازش، ارسال یا تغییر وضعیت آن متوقف شده است.
+                {cancelledEvent?.created_at && (
+                  <span className="font-medium tabular-nums">
+                    {' '}
+                    تاریخ لغو: {formatJalaliDateTime(cancelledEvent.created_at, settings.persian_digits)}
+                  </span>
+                )}
+              </p>
+              {cancelledEvent?.note && (
+                <p className="text-xs sm:text-sm text-red-900/90 dark:text-red-100/90 bg-white/70 dark:bg-red-950/60 border border-red-200 dark:border-red-800/80 rounded-lg px-3 py-2 mt-2">
+                  <span className="font-semibold">علت / توضیح لغو: </span>
+                  {cancelledEvent.note}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Dedicated A4 Print-Only View (Invoice, Official Proforma, or Gift Card) */}
       <div className="hidden print:block print-only">

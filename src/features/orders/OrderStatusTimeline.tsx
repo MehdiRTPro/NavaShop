@@ -256,13 +256,6 @@ export function OrderStatusTimeline({ order, persianDigits }: OrderStatusTimelin
   }, [order]);
 
   const exceptionalBanner = useMemo(() => {
-    if (order.status === 'cancelled') {
-      return {
-        text: 'این سفارش لغو شده است.',
-        cls: 'border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200',
-        icon: XCircle,
-      };
-    }
     if (order.status === 'refunded') {
       return {
         text: 'مبلغ این سفارش بازپرداخت شده است.',

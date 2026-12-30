@@ -41,6 +41,7 @@ export function OrdersPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const canUpdate = hasPermission('orders.update');
+  const canViewCustomers = hasPermission('customers.view');
 
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('');
@@ -445,7 +446,16 @@ export function OrdersPage() {
                               </Link>
                             </td>
                             <td className="py-3.5 px-4">
-                              <p className="font-medium text-slate-900 dark:text-slate-100">{o.customer_name}</p>
+                              {o.customer_id && canViewCustomers ? (
+                                <Link
+                                  to={`/customers/${o.customer_id}`}
+                                  className="font-medium text-teal-700 dark:text-teal-400 hover:underline inline-block"
+                                >
+                                  {o.customer_name}
+                                </Link>
+                              ) : (
+                                <p className="font-medium text-slate-900 dark:text-slate-100">{o.customer_name}</p>
+                              )}
                               <p className="text-xs text-slate-500 dark:text-slate-400">{o.customer_email}</p>
                             </td>
                             <td className="py-3.5 px-4 tabular-nums text-slate-700 dark:text-slate-200">

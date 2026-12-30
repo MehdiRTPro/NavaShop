@@ -2256,6 +2256,199 @@ describe('Security, RBAC, Blog, Media, and Store Commerce Integration Tests', ()
       await reader.cancel().catch(() => {});
     }
   });
+
+  it('21. Updates blog categories, blog tags, and store categories with RBAC, 404, and cycle checks', async () => {
+    // 1) Blog category create & update
+    const bCat = await reqJson<{ data: { id: string } }>(baseUrl, 'POST', '/api/v1/admin/blog/categories', {
+      cookies: ownerCookies,
+      body: { name: 'دسته قدیمی', slug: 'old-bcat', description: 'توضیح اولیه' },
+    });
+    assert.equal(bCat.status, 201);
+
+    const bCatDenied = await reqJson(baseUrl, 'PUT', `/api/v1/admin/blog/categories/${bCat.body.data.id}`, {
+      cookies: authorCookies,
+      body: { name: 'تغییر غیرمجاز' },
+    });
+    assert.equal(bCatDenied.status, 403);
+
+    const bCatUpdated = await reqJson<{ data: { id: string; name: string; slug: string; description: string } }>(
+      baseUrl,
+      'PUT',
+      `/api/v1/admin/blog/categories/${bCat.body.data.id}`,
+      {
+        cookies: ownerCookies,
+        body: { name: 'دسته جدید', slug: 'new-bcat', description: 'توضیح ویرایش‌شده' },
+      },
+    );
+    assert.equal(bCatUpdated.status, 200);
+    assert.equal(bCatUpdated.body.data.name, 'دسته جدید');
+    assert.equal(bCatUpdated.body.data.slug, 'new-bcat');
+    assert.equal(bCatUpdated.body.data.description, 'توضیح ویرایش‌شده');
+
+    const bCatMissing = await reqJson(baseUrl, 'PUT', '/api/v1/admin/blog/categories/bcat_missing', {
+      cookies: ownerCookies,
+      body: { name: 'تست ناموجود' },
+    });
+    assert.equal(bCatMissing.status, 404);
+
+    // 2) Blog tag create & update
+    const bTag = await reqJson<{ data: { id: string } }>(baseUrl, 'POST', '/api/v1/admin/blog/tags', {
+      cookies: ownerCookies,
+      body: { name: 'برچسب قدیم' },
+    });
+    assert.equal(bTag.status, 201);
+
+    const bTagDenied = await reqJson(baseUrl, 'PUT', `/api/v1/admin/blog/tags/${bTag.body.data.id}`, {
+      cookies: authorCookies,
+      body: { name: 'تغییر غیرمجاز' },
+    });
+    assert.equal(bTagDenied.status, 403);
+
+    const bTagUpdated = await reqJson<{ data: { id: string; name: string; slug: string } }>(
+      baseUrl,
+      'PUT',
+      `/api/v1/admin/blog/tags/${bTag.body.data.id}`,
+      {
+        cookies: ownerCookies,
+        body: { name: 'برچسب ویرایش‌شده', slug: 'edited-tag' },
+      },
+    );
+    assert.equal(bTagUpdated.status, 200);
+    assert.equal(bTagUpdated.body.data.name, 'برچسب ویرایش‌شده');
+    assert.equal(bTagUpdated.body.data.slug, 'edited-tag');
+
+    const bTagMissing = await reqJson(baseUrl, 'PUT', '/api/v1/admin/blog/tags/btag_missing', {
+      cookies: ownerCookies,
+      body: { name: 'تست ناموجود' },
+    });
+    assert.equal(bTagMissing.status, 404);
+
+    // 3) Store category update & cycle protection
+    const parentCat = await reqJson<{ data: { id: string } }>(baseUrl, 'POST', '/api/v1/admin/categories', {
+      cookies: ownerCookies,
+      body: { name: 'دسته والد تست', sort_order: 1 },
+    });
+    assert.equal(parentCat.status, 201);
+    const childCat = await reqJson<{ data: { id: string } }>(baseUrl, 'POST', '/api/v1/admin/categories', {
+      cookies: ownerCookies,
+      body: { name: 'دسته فرزند تست', parent_id: parentCat.body.data.id, sort_order: 2 },
+    });
+    assert.equal(childCat.status, 201);
+
+    const cycleRes = await reqJson(baseUrl, 'PUT', `/api/v1/admin/categories/${parentCat.body.data.id}`, {
+      cookies: ownerCookies,
+      body: { parent_id: childCat.body.data.id },
+    });
+    assert.equal(cycleRes.status, 422);
+
+    const storeCatUpdated = await reqJson<{ data: { id: string; name: string; slug: string; sort_order: number; description: string } }>(
+      baseUrl,
+      'PUT',
+      `/api/v1/admin/categories/${parentCat.body.data.id}`,
+      {
+        cookies: ownerCookies,
+        body: { name: 'دسته والد بروزشده', slug: 'updated-parent-cat', sort_order: 5, description: 'شرح جدید' },
+      },
+    );
+    assert.equal(storeCatUpdated.status, 200);
+    assert.equal(storeCatUpdated.body.data.name, 'دسته والد بروزشده');
+    assert.equal(storeCatUpdated.body.data.slug, 'updated-parent-cat');
+    assert.equal(storeCatUpdated.body.data.sort_order, 5);
+    assert.equal(storeCatUpdated.body.data.description, 'شرح جدید');
+  });
+
+  it('22. Filters inventory ledger movements by direction (in/out), search query (name/SKU/reason), and product_id', async () => {
+    const prodA = await reqJson<{ data: { id: string } }>(baseUrl, 'POST', '/api/v1/admin/products', {
+      cookies: ownerCookies,
+      body: {
+        name: 'کوزه لعابی فیلترتست',
+        sku: 'INV-FILT-A',
+        product_type: 'simple',
+        status: 'published',
+        regular_price_rial: 500_000,
+        manage_stock: true,
+        stock_qty: 20,
+        low_stock_threshold: 5,
+      },
+    });
+    assert.equal(prodA.status, 201);
+
+    const prodB = await reqJson<{ data: { id: string } }>(baseUrl, 'POST', '/api/v1/admin/products', {
+      cookies: ownerCookies,
+      body: {
+        name: 'سینی مسی فیلترتست',
+        sku: 'INV-FILT-B',
+        product_type: 'simple',
+        status: 'published',
+        regular_price_rial: 800_000,
+        manage_stock: true,
+        stock_qty: 10,
+        low_stock_threshold: 3,
+      },
+    });
+    assert.equal(prodB.status, 201);
+
+    const adjIn = await reqJson(baseUrl, 'POST', '/api/v1/admin/inventory/adjust', {
+      cookies: ownerCookies,
+      body: { product_id: prodA.body.data.id, delta: 7, reason: 'شارژ ویژه انبار پاییز' },
+    });
+    assert.equal(adjIn.status, 201);
+
+    const adjOut = await reqJson(baseUrl, 'POST', '/api/v1/admin/inventory/adjust', {
+      cookies: ownerCookies,
+      body: { product_id: prodA.body.data.id, delta: -4, reason: 'آسیب‌دیدگی حمل‌ونقل' },
+    });
+    assert.equal(adjOut.status, 201);
+
+    const adjB = await reqJson(baseUrl, 'POST', '/api/v1/admin/inventory/adjust', {
+      cookies: ownerCookies,
+      body: { product_id: prodB.body.data.id, delta: 3, reason: 'ورود کارگاه مسی' },
+    });
+    assert.equal(adjB.status, 201);
+
+    const inOnly = await reqJson<{ data: Array<{ product_id: string; delta: number; reason: string }> }>(
+      baseUrl,
+      'GET',
+      `/api/v1/admin/inventory/movements?product_id=${prodA.body.data.id}&direction=in`,
+      { cookies: ownerCookies },
+    );
+    assert.equal(inOnly.status, 200);
+    assert.ok(inOnly.body.data.length >= 1);
+    assert.ok(inOnly.body.data.every((m) => m.product_id === prodA.body.data.id && m.delta > 0));
+    assert.ok(inOnly.body.data.some((m) => m.reason === 'شارژ ویژه انبار پاییز'));
+
+    const outOnly = await reqJson<{ data: Array<{ product_id: string; delta: number; reason: string }> }>(
+      baseUrl,
+      'GET',
+      `/api/v1/admin/inventory/movements?product_id=${prodA.body.data.id}&direction=out`,
+      { cookies: ownerCookies },
+    );
+    assert.equal(outOnly.status, 200);
+    assert.ok(outOnly.body.data.length >= 1);
+    assert.ok(outOnly.body.data.every((m) => m.product_id === prodA.body.data.id && m.delta < 0));
+    assert.ok(outOnly.body.data.some((m) => m.reason === 'آسیب‌دیدگی حمل‌ونقل'));
+
+    const bySku = await reqJson<{ data: Array<{ product_id: string; delta: number }> }>(
+      baseUrl,
+      'GET',
+      '/api/v1/admin/inventory/movements?q=INV-FILT-B',
+      { cookies: ownerCookies },
+    );
+    assert.equal(bySku.status, 200);
+    assert.equal(bySku.body.data.length, 1);
+    assert.equal(bySku.body.data[0].product_id, prodB.body.data.id);
+    assert.equal(bySku.body.data[0].delta, 3);
+
+    const byReason = await reqJson<{ data: Array<{ product_id: string; reason: string }> }>(
+      baseUrl,
+      'GET',
+      `/api/v1/admin/inventory/movements?q=${encodeURIComponent('آسیب‌دیدگی حمل‌ونقل')}`,
+      { cookies: ownerCookies },
+    );
+    assert.equal(byReason.status, 200);
+    assert.equal(byReason.body.data.length, 1);
+    assert.equal(byReason.body.data[0].product_id, prodA.body.data.id);
+  });
 });
 
 

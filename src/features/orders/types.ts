@@ -15,7 +15,7 @@ export const ORDER_STATUS_META: Record<
   on_hold: { label: 'معلق / بررسی', tone: 'warning' },
   processing: { label: 'در حال پردازش', tone: 'info' },
   completed: { label: 'تکمیل‌شده', tone: 'success' },
-  cancelled: { label: 'لغوشده', tone: 'neutral' },
+  cancelled: { label: 'لغوشده', tone: 'danger' },
   refunded: { label: 'بازپرداخت‌شده', tone: 'danger' },
   failed: { label: 'ناموفق', tone: 'danger' },
 };
@@ -23,6 +23,7 @@ export const ORDER_STATUS_META: Record<
 export interface OrderListItem {
   id: string;
   order_number: string;
+  customer_id?: string;
   customer_name: string;
   customer_email: string;
   status: OrderStatus;

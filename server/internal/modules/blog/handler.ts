@@ -100,6 +100,9 @@ export class BlogHandler {
   createTag = (req: Request, res: Response): void => {
     res.status(201).json({ data: this.service.createTag(req.body ?? {}) });
   };
+  updateTag = (req: Request, res: Response): void => {
+    res.json({ data: this.service.updateTag(String(req.params.id), req.body ?? {}) });
+  };
   deleteTag = (req: Request, res: Response): void => {
     this.service.deleteTag(String(req.params.id));
     res.status(204).end();

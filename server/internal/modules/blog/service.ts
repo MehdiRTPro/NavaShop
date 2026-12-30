@@ -328,11 +328,16 @@ export class BlogService {
     this.repo.createCategory(row);
     return row;
   }
-  updateCategory(id: string, input: { name: string; slug?: string; description?: string }) {
-    const name = normalizePersianText(input.name || '');
+  updateCategory(id: string, input: { name?: string; slug?: string; description?: string }) {
+    const existing = this.repo.getCategoryById(id);
+    if (!existing) throw Errors.notFound('دسته‌بندی وبلاگ یافت نشد.');
+    const name = input.name !== undefined ? normalizePersianText(input.name) : existing.name;
     if (name.length < 2) throw Errors.validation('نام دسته‌بندی الزامی است.');
-    this.repo.updateCategory(id, name, slugifyPersian(input.slug || name), normalizePersianText(input.description || ''));
-    return { id, name };
+    const slug = input.slug !== undefined ? slugifyPersian(input.slug || name) : existing.slug;
+    const description =
+      input.description !== undefined ? normalizePersianText(input.description) : existing.description;
+    this.repo.updateCategory(id, name, slug, description);
+    return { ...existing, name, slug, description };
   }
   deleteCategory(id: string) {
     this.repo.deleteCategory(id);
@@ -352,6 +357,15 @@ export class BlogService {
     };
     this.repo.createTag(row);
     return row;
+  }
+  updateTag(id: string, input: { name?: string; slug?: string }) {
+    const existing = this.repo.getTagById(id);
+    if (!existing) throw Errors.notFound('برچسب یافت نشد.');
+    const name = input.name !== undefined ? normalizePersianText(input.name) : existing.name;
+    if (name.length < 2) throw Errors.validation('نام برچسب الزامی است.');
+    const slug = input.slug !== undefined ? slugifyPersian(input.slug || name) : existing.slug;
+    this.repo.updateTag(id, name, slug);
+    return { ...existing, name, slug };
   }
   deleteTag(id: string) {
     this.repo.deleteTag(id);

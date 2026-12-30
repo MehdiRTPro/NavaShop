@@ -19,6 +19,7 @@ export function createBlogAdminRouter(handler: BlogHandler, requirePerm: (perm: 
 
   router.get('/tags', requirePerm('blog.view'), asyncHandler(handler.listTags));
   router.post('/tags', requirePerm('blog.taxonomy_manage'), asyncHandler(handler.createTag));
+  router.put('/tags/:id', requirePerm('blog.taxonomy_manage'), asyncHandler(handler.updateTag));
   router.delete('/tags/:id', requirePerm('blog.taxonomy_manage'), asyncHandler(handler.deleteTag));
 
   router.get('/comments', requirePerm('blog.comments_moderate'), asyncHandler(handler.listAdminComments));

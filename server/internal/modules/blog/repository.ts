@@ -240,6 +240,9 @@ export class BlogRepository {
       row.id, row.name, row.slug, row.description, row.created_at,
     );
   }
+  getCategoryById(id: string): BlogCategoryRow | null {
+    return this.db.get<BlogCategoryRow>('SELECT * FROM blog_categories WHERE id = ?', id) ?? null;
+  }
   updateCategory(id: string, name: string, slug: string, description: string): void {
     this.db.run('UPDATE blog_categories SET name = ?, slug = ?, description = ? WHERE id = ?', name, slug, description, id);
   }
@@ -250,8 +253,14 @@ export class BlogRepository {
   listTags(): BlogTagRow[] {
     return this.db.all<BlogTagRow>('SELECT * FROM blog_tags ORDER BY name ASC');
   }
+  getTagById(id: string): BlogTagRow | null {
+    return this.db.get<BlogTagRow>('SELECT * FROM blog_tags WHERE id = ?', id) ?? null;
+  }
   createTag(row: BlogTagRow): void {
     this.db.run('INSERT INTO blog_tags (id, name, slug, created_at) VALUES (?, ?, ?, ?)', row.id, row.name, row.slug, row.created_at);
+  }
+  updateTag(id: string, name: string, slug: string): void {
+    this.db.run('UPDATE blog_tags SET name = ?, slug = ? WHERE id = ?', name, slug, id);
   }
   deleteTag(id: string): void {
     this.db.run('DELETE FROM blog_tags WHERE id = ?', id);
